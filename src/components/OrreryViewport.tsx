@@ -116,6 +116,16 @@ import {
   computeSiderealRotationRad,
   getMoonSiderealRotationHours,
 } from '../three/rotationCycleOverlay';
+import {
+  DEFAULT_STAR_CLUSTER_OPTIONS,
+  formatLightYears,
+  StarClusterLayerOptions,
+  StarClusterNode,
+} from '../data/starClusterCatalog';
+import {
+  buildStarClusterLayer,
+  BuiltStarClusterLayer,
+} from '../three/starClusterLayer';
 
 export type { CameraViewMode };
 
@@ -142,6 +152,13 @@ export interface OrreryViewportProps {
   discoveryMode?: boolean;
   discoveryMatchIds?: Record<string, HabitabilityTier>;
   discoveryEsiMap?: Record<string, number>;
+  starClusterNodes?: StarClusterNode[];
+  starClusterVisibleIds?: Set<string> | null;
+  selectedClusterStarId?: string | null;
+  starClusterOptions?: StarClusterLayerOptions;
+  aimClusterStarSignal?: number;
+  onSelectClusterStar?: (starId: string | null) => void;
+  onJumpToSystem?: (systemId: string) => void;
   cameraViewMode: CameraViewMode;
   cameraViewSignal: number;
   overviewSignal: number;
@@ -185,6 +202,13 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
   discoveryMode = false,
   discoveryMatchIds,
   discoveryEsiMap,
+  starClusterNodes = [],
+  starClusterVisibleIds = null,
+  selectedClusterStarId = null,
+  starClusterOptions = DEFAULT_STAR_CLUSTER_OPTIONS,
+  aimClusterStarSignal = 0,
+  onSelectClusterStar,
+  onJumpToSystem,
   cameraViewMode,
   cameraViewSignal,
   overviewSignal,
@@ -202,6 +226,7 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
     showVelocityVectors,
     showResonances,
     showSpectralClasses,
+    starClusterView,
   } = displaySettings;
   const showOverlayHudLabels = !zenMode;
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -211,6 +236,7 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
   const lagrangeLabelRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const heliopauseLabelRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const zodiacLabelRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const starClusterLabelRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const resonanceLabelRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const resonanceSepRefs = useRef<Record<string, HTMLSpanElement | null>>({});
   const spectralClassBadgeRef = useRef<HTMLButtonElement | null>(null);
@@ -264,6 +290,9 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
     discoveryMode,
     discoveryMatchIds,
     discoveryEsiMap,
+    starClusterVisibleIds,
+    selectedClusterStarId,
+    starClusterOptions,
     cameraViewMode,
     onTelemetryUpdate,
     onParallaxUpdate,
@@ -281,6 +310,9 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
     discoveryMode,
     discoveryMatchIds,
     discoveryEsiMap,
+    starClusterVisibleIds,
+    selectedClusterStarId,
+    starClusterOptions,
     cameraViewMode,
     onTelemetryUpdate,
     onParallaxUpdate,
@@ -303,11 +335,14 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
   const prevShowHillSphereRef = useRef<boolean>(showHillSphere);
   const prevShowHeliopauseRef = useRef<boolean>(showHeliopause);
   const prevShowVelocityVectorsRef = useRef<boolean>(showVelocityVectors);
+  const prevAimClusterSignalRef = useRef<number>(aimClusterStarSignal);
+  const prevStarClusterViewRef = useRef<boolean>(starClusterView);
 
   useEffect(() => {
     if (prevSystemIdRef.current !== system.id) {
       prevSystemIdRef.current = system.id;
       systemChangeRef.current = system;
+      cameraFlightRef.current.useCustomGoal = false;
       cameraFlightRef.current.pendingInit = true;
     }
   }, [system]);
@@ -321,6 +356,7 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
       prevFocusedIdRef.current = focusedBodyId;
       prevFocusedMoonIdRef.current = focusedMoonId;
       prevFocusSignalRef.current = focusSignal;
+      cameraFlightRef.current.useCustomGoal = false;
       cameraFlightRef.current.pendingInit = true;
     }
   }, [focusedBodyId, focusedMoonId, focusSignal]);
@@ -328,6 +364,7 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
   useEffect(() => {
     if (prevOverviewSignalRef.current !== overviewSignal) {
       prevOverviewSignalRef.current = overviewSignal;
+      cameraFlightRef.current.useCustomGoal = false;
       cameraFlightRef.current.pendingInit = true;
     }
   }, [overviewSignal]);
@@ -339,9 +376,48 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
     ) {
       prevCameraViewModeRef.current = cameraViewMode;
       prevCameraViewSignalRef.current = cameraViewSignal;
+      cameraFlightRef.current.useCustomGoal = false;
       cameraFlightRef.current.pendingInit = true;
     }
   }, [cameraViewMode, cameraViewSignal]);
+
+  useEffect(() => {
+    if (prevAimClusterSignalRef.current !== aimClusterStarSignal) {
+      prevAimClusterSignalRef.current = aimClusterStarSignal;
+      if (selectedClusterStarId) {
+        const targetNode = starClusterNodes.find(
+          (n) => n.star.id === selectedClusterStarId && !n.isCurrentOrigin
+        );
+        if (targetNode) {
+          // Place camera opposite the target star bearing so we look across the active system toward that neighbor star
+          const standoff = Math.max(system.orreryOuterRadius * 1.12, 46);
+          const camX = -targetNode.dirX * standoff;
+          const camY = THREE.MathUtils.clamp(-targetNode.dirY * standoff * 0.72 + standoff * 0.24, -standoff * 0.65, standoff * 0.78);
+          const camZ = -targetNode.dirZ * standoff;
+          cameraFlightRef.current.customGoalTarget.set(
+            targetNode.dirX * 14,
+            targetNode.dirY * 14,
+            targetNode.dirZ * 14
+          );
+          cameraFlightRef.current.customGoalPos.set(camX, camY, camZ);
+          cameraFlightRef.current.useCustomGoal = true;
+          cameraFlightRef.current.pendingInit = true;
+        }
+      }
+    }
+  }, [aimClusterStarSignal, selectedClusterStarId, starClusterNodes, system.orreryOuterRadius]);
+
+  useEffect(() => {
+    if (!prevStarClusterViewRef.current && starClusterView && !focusedBodyId) {
+      // Gently pull back slightly to overview when enabling Star Cluster View for an expansive view
+      const [dx, dy, dz] = system.defaultCameraPos;
+      cameraFlightRef.current.customGoalTarget.set(0, 0, 0);
+      cameraFlightRef.current.customGoalPos.set(dx * 1.18, dy * 1.2, dz * 1.18);
+      cameraFlightRef.current.useCustomGoal = true;
+      cameraFlightRef.current.pendingInit = true;
+    }
+    prevStarClusterViewRef.current = starClusterView;
+  }, [starClusterView, focusedBodyId, system.defaultCameraPos]);
 
   useEffect(() => {
     if (prevResetTrailsSignalRef.current !== resetTrailsSignal) {
@@ -504,6 +580,7 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
     const cancelTransitionOnUserDrag = () => {
       cameraFlightRef.current.pendingInit = false;
       cameraFlightRef.current.active = false;
+      cameraFlightRef.current.useCustomGoal = false;
       controls.enableDamping = !isSoftwareGl;
     };
     controls.addEventListener('start', cancelTransitionOnUserDrag);
@@ -550,6 +627,8 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
     const parallaxOverlay: BuiltParallaxOverlay = buildParallaxOverlayGroup(textures);
     scene.add(parallaxOverlay.root);
     let zodiacOverlay: BuiltZodiacConstellationsOverlay | null = null;
+    let starClusterLayer: BuiltStarClusterLayer | null = null;
+    let smoothedClusterOpacity = 0;
     const lagrangeOverlay: BuiltLagrangeOverlay = buildLagrangeOverlayGroup(textures);
     scene.add(lagrangeOverlay.root);
     const hillSphereOverlay: BuiltHillSphereOverlay = buildHillSphereOverlayGroup('focused');
@@ -1084,6 +1163,9 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
         zenMode: curZenMode,
         discoveryMode: curDiscoveryMode,
         discoveryMatchIds: curDiscoveryMatchIds,
+        starClusterVisibleIds: curClusterVisibleIds,
+        selectedClusterStarId: curSelectedClusterStarId,
+        starClusterOptions: curClusterOptions,
         cameraViewMode: viewMode,
         onTelemetryUpdate: pushTelemetry,
         onParallaxUpdate: pushParallax,
@@ -1112,6 +1194,7 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
         showResonances: resonancesVis,
         showSpectralClasses: spectralClassesVis,
         showRotation: rotationVis,
+        starClusterView: curStarClusterView,
         surfaceColorMode: curSurfaceColorMode,
       } = curDisplay;
       const hudLabelsAllowed = !curZenMode;
@@ -1124,6 +1207,7 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
       const curShowResonanceLabels = hudLabelsAllowed;
       const curShowSpectralLabels = hudLabelsAllowed;
       const curShowRotationLabels = hudLabelsAllowed;
+      const curShowStarClusterLabels = hudLabelsAllowed;
 
       const prevSimDays = simDaysRef.current;
       if (playing) {
@@ -2088,6 +2172,32 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
         }
       }
 
+      // Lazily construct & smoothly fade Star Cluster View navigational background layer
+      if (curStarClusterView && !starClusterLayer) {
+        starClusterLayer = buildStarClusterLayer(curSys.id);
+        scene.add(starClusterLayer.root);
+      }
+      smoothedClusterOpacity = THREE.MathUtils.damp(
+        smoothedClusterOpacity,
+        curStarClusterView ? 1 : 0,
+        7.5,
+        Math.max(0.001, dt)
+      );
+      controls.maxDistance = curStarClusterView ? 350 : 270;
+      if (starClusterLayer) {
+        starClusterLayer.setOriginSystem(curSys.id);
+        starClusterLayer.update({
+          elapsed,
+          camera,
+          selectedStarId: curSelectedClusterStarId,
+          visibleStarIds: curClusterVisibleIds,
+          showNetworkLines: curClusterOptions.showNetworkLines,
+          showDropStems: curClusterOptions.showDropStems,
+          showDistanceRings: curClusterOptions.showDistanceRings,
+          opacity: smoothedClusterOpacity,
+        });
+      }
+
       // Update Camera-Angle & Scale Responsive Sun Lens Flare
       camera.updateMatrixWorld();
       const cw = container?.clientWidth ?? window.innerWidth;
@@ -2730,6 +2840,56 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
         }
       }
 
+      // Project interactive 3D Star Cluster navigational star labels (zero React re-renders)
+      if (starClusterLayer) {
+        const showClusterLabelsNow =
+          curStarClusterView && curShowStarClusterLabels && smoothedClusterOpacity > 0.08;
+        const clusterNodesList = starClusterLayer.getNodes();
+        for (let c = 0; c < clusterNodesList.length; c++) {
+          const node = clusterNodesList[c];
+          const cEl = starClusterLabelRefs.current[node.star.id];
+          if (!cEl) continue;
+
+          const isSelected = curSelectedClusterStarId === node.star.id;
+          const isFilteredMatch =
+            curClusterVisibleIds === null || curClusterVisibleIds.has(node.star.id);
+          // Show labels for selected star, simulatable systems, and the closest/filtered neighbors
+          const allowLabel =
+            showClusterLabelsNow &&
+            !node.isCurrentOrigin &&
+            (isSelected ||
+              (isFilteredMatch &&
+                (Boolean(node.star.linkedSystemId) ||
+                  node.distanceFromOriginLy <= 26 ||
+                  (curClusterVisibleIds !== null && curClusterVisibleIds.size <= 18))));
+
+          if (!allowLabel) {
+            cEl.style.opacity = '0';
+            cEl.style.pointerEvents = 'none';
+            continue;
+          }
+
+          _projVec.set(node.sceneX, node.sceneY + 2.8, node.sceneZ).project(camera);
+          if (_projVec.z > 1 || _projVec.z < -1) {
+            cEl.style.opacity = '0';
+            cEl.style.pointerEvents = 'none';
+            continue;
+          }
+          const sx = ((_projVec.x + 1) / 2) * cw;
+          const sy = ((-_projVec.y + 1) / 2) * ch;
+          if (sx < 42 || sx > cw - 42 || sy < 56 || sy > ch - 76) {
+            cEl.style.opacity = '0';
+            cEl.style.pointerEvents = 'none';
+            continue;
+          }
+
+          const op = (isSelected ? 1 : node.star.linkedSystemId ? 0.94 : 0.78) * smoothedClusterOpacity;
+          cEl.style.opacity = op.toFixed(2);
+          cEl.style.pointerEvents = 'auto';
+          cEl.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%)`;
+        }
+      }
+
       // Update projected Orbital Resonance midpoint indicators (zero React re-renders!)
       if (orbitalResonanceOverlay) {
         const showResNow = resonancesVis && curShowResonanceLabels;
@@ -2866,6 +3026,7 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
       highSpeedStreaks?.dispose();
       outputPass?.dispose();
       composer?.dispose();
+      starClusterLayer?.dispose();
       disposeObjectTree(scene);
       envTarget.dispose();
       textures.dispose();
@@ -3167,6 +3328,67 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
             <span className="font-mono-tabular text-[9px] text-slate-400">{c.eclipticLonRange}</span>
           </div>
         ))}
+
+        {starClusterView &&
+          starClusterNodes.map((node) => {
+            if (node.isCurrentOrigin) return null;
+            const isSelected = selectedClusterStarId === node.star.id;
+            const isSimulated = Boolean(node.star.linkedSystemId);
+            return (
+              <button
+                key={node.star.id}
+                ref={(el) => {
+                  starClusterLabelRefs.current[node.star.id] = el;
+                }}
+                type="button"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  if (e.button === 0) {
+                    labelPointerHandledRef.current = true;
+                    onSelectClusterStar?.(node.star.id);
+                  }
+                }}
+                onClick={() => {
+                  if (labelPointerHandledRef.current) {
+                    labelPointerHandledRef.current = false;
+                    return;
+                  }
+                  onSelectClusterStar?.(node.star.id);
+                }}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  if (node.star.linkedSystemId) {
+                    onJumpToSystem?.(node.star.linkedSystemId);
+                  }
+                }}
+                title={
+                  isSimulated
+                    ? `${node.star.name} (${formatLightYears(node.distanceFromOriginLy)}) — click to lock bearing, double-click to enter system`
+                    : `${node.star.name} · ${node.star.spectralType} (${formatLightYears(node.distanceFromOriginLy)}) — click to lock bearing`
+                }
+                style={{ opacity: 0, left: 0, top: 0, pointerEvents: 'none' }}
+                className={`absolute flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] whitespace-nowrap transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-indigo-400 ${
+                  isSelected
+                    ? 'bg-[#091224]/95 border border-sky-400/75 text-sky-100'
+                    : isSimulated
+                      ? 'bg-[#071513]/88 border border-emerald-400/55 text-emerald-100 hover:border-emerald-300'
+                      : 'bg-[#070b14]/78 border border-indigo-400/35 text-slate-200 hover:border-indigo-300/70 hover:text-white'
+                }`}
+              >
+                <span
+                  className="w-1.5 h-1.5 rounded-full shrink-0"
+                  style={{ backgroundColor: node.colorHex }}
+                />
+                <span className="font-medium">{node.star.name}</span>
+                <span className="font-mono-tabular text-[9px] text-sky-300">
+                  {formatLightYears(node.distanceFromOriginLy)}
+                </span>
+                {isSimulated && (
+                  <span className="font-mono-tabular text-[9px] text-emerald-300">Sim</span>
+                )}
+              </button>
+            );
+          })}
 
         {systemResonances.map((res) => {
           const isFirstOrder = res.p - res.q === 1;

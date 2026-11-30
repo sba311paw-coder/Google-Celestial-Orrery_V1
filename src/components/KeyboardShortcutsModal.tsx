@@ -61,6 +61,7 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: ['X'], description: 'Toggle orbital resonance conjunction visualizer' },
       { keys: ['Q'], description: 'Toggle stellar spectral class halos' },
       { keys: [';'], description: 'Toggle 3D sidereal rotation & day/night cycles' },
+      { keys: ['\\'], description: 'Toggle Star Cluster View navigational background' },
     ],
   },
   {
@@ -69,6 +70,7 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: ['/'], description: 'Toggle Habitable Zone Discovery Mode' },
       { keys: ['.'], description: 'Toggle generative ambient soundscape' },
       { keys: ['S'], description: 'Export PNG screenshot of 3D view' },
+      { keys: ['='], description: 'Toggle D3 Scale Comparison overlay' },
       { keys: ['C'], description: 'Open or close system comparison' },
       { keys: ['N'], description: 'Open or close Solar System review notes' },
       { keys: ['H'], description: 'Toggle Zen mode (hide / show HUD)' },

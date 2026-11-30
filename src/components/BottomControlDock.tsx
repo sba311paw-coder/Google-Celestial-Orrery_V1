@@ -118,6 +118,7 @@ export const BottomControlDock: React.FC<BottomControlDockProps> = ({
     showResonances,
     showSpectralClasses,
     showRotation,
+    starClusterView,
     surfaceColorMode,
   } = displaySettings;
 
@@ -780,6 +781,27 @@ export const BottomControlDock: React.FC<BottomControlDockProps> = ({
                 }`}
               >
                 {showRotation ? 'On' : 'Off'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onToggleSetting('starClusterView')}
+              aria-pressed={starClusterView}
+              title="Toggle Star Cluster View navigational neighboring-stars background layer (\)"
+              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/60 ${
+                starClusterView
+                  ? 'bg-indigo-500/22 border-indigo-400/60 text-indigo-100'
+                  : 'bg-slate-900/60 border-slate-800/80 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <span>Star Cluster</span>
+              <span
+                className={`font-mono-tabular ${
+                  starClusterView ? 'text-indigo-300' : 'text-slate-500'
+                }`}
+              >
+                {starClusterView ? 'On' : 'Off'}
               </span>
             </button>
           </div>

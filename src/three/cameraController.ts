@@ -13,6 +13,9 @@ export interface CameraFlightState {
   arcHeight: number;
   startPos: THREE.Vector3;
   startTarget: THREE.Vector3;
+  useCustomGoal: boolean;
+  customGoalPos: THREE.Vector3;
+  customGoalTarget: THREE.Vector3;
 }
 
 export interface CameraGoalInput {
@@ -44,6 +47,9 @@ export function createCameraFlightState(): CameraFlightState {
     arcHeight: 0,
     startPos: new THREE.Vector3(),
     startTarget: new THREE.Vector3(),
+    useCustomGoal: false,
+    customGoalPos: new THREE.Vector3(),
+    customGoalTarget: new THREE.Vector3(),
   };
 }
 
@@ -194,7 +200,12 @@ export function stepCameraFlightAndTracking(params: {
 
   if (flight.pendingInit) {
     flight.pendingInit = false;
-    computeCameraGoalPose(goalInput, goalTargetScratch, goalPosScratch);
+    if (flight.useCustomGoal) {
+      goalTargetScratch.copy(flight.customGoalTarget);
+      goalPosScratch.copy(flight.customGoalPos);
+    } else {
+      computeCameraGoalPose(goalInput, goalTargetScratch, goalPosScratch);
+    }
     flight.startPos.copy(camera.position);
     flight.startTarget.copy(controls.target);
     const travelDist = flight.startPos.distanceTo(goalPosScratch);
@@ -202,6 +213,7 @@ export function stepCameraFlightAndTracking(params: {
 
     if (travelDist < 0.05 && targetShift < 0.05) {
       flight.active = false;
+      flight.useCustomGoal = false;
     } else {
       flight.active = true;
       flight.progress = 0;
@@ -214,7 +226,12 @@ export function stepCameraFlightAndTracking(params: {
   }
 
   if (flight.active) {
-    computeCameraGoalPose(goalInput, goalTargetScratch, goalPosScratch);
+    if (flight.useCustomGoal) {
+      goalTargetScratch.copy(flight.customGoalTarget);
+      goalPosScratch.copy(flight.customGoalPos);
+    } else {
+      computeCameraGoalPose(goalInput, goalTargetScratch, goalPosScratch);
+    }
     flight.progress = Math.min(1, flight.progress + dt / flight.duration);
     const t = flight.progress;
     const eased = t * t * t * (t * (t * 6 - 15) + 10);
@@ -230,6 +247,7 @@ export function stepCameraFlightAndTracking(params: {
 
     if (t >= 1) {
       flight.active = false;
+      flight.useCustomGoal = false;
       controls.enableDamping = !isSoftwareGl;
     }
     return;

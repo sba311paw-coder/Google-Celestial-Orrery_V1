@@ -25,6 +25,8 @@ Whether you are inspecting the Earth–Moon eclipse geometry, exploring resonant
 - **5 Curated Star Systems**: Solar System (Sol), TRAPPIST-1, Kepler-186, 55 Cancri, and HD 189733.
 - **Keplerian Orbital Simulation**: Real-time elliptical orbits, inclination, axial tilt, sidereal spin, moons, logarithmic time-scale playback (`FWD`/`REV`), and UTC epoch date jumping.
 - **Discovery Mode (`/`)**: Highlights star systems with habitable-zone worlds, displays 3D candidate beacons and luminous habitable-zone boundaries, and filters candidates by Earth-like/All HZ/Optimistic presets, host star spectral class (`G`/`K`/`M`), and Earth Similarity Index (ESI).
+- **Star Cluster View (`\`)**: Renders a 3D navigational background layer of 50+ catalogued neighboring stars (Gaia DR3 / Hipparcos / Gliese astrometry) re-centered dynamically around the active star system, complete with light-year distance rings, vertical ecliptic drop-stems, interstellar neighborhood web, bearing sightlines, camera aiming, and one-click jumping into simulatable star systems.
+- **Scale Comparison Overlay (`=`)**: Floating D3-powered scientific overlay comparing any two planets side-by-side or concentrically with true-scale silhouettes (including axial tilt and ring systems), a switchable logarithmic/linear AU orbital distance ruler with host habitable zones and eccentricity ranges, curated Earth-vs-exoplanet presets, and direct 3D inspection links.
 - **Analytical 3D Overlays**: Habitable zone band, spacetime gravity wells, Hill sphere & Roche limit stability heatmaps, L1–L5 Lagrange points and stability contours, heliopause/termination shock, stellar parallax, orbital resonance beams, velocity vectors, zodiac constellations, spectral class halos, and day/night rotation cycles.
 - **Live Telemetry & Reference Tools**: Live vis-viva velocity, radial distance, apparent retrograde detection, theoretical transit light curves, moon phase tracking, orbital events ticker, side-by-side system comparison, PNG screenshot export, and persistent per-body study notes.
 
@@ -94,6 +96,8 @@ src/
 │   ├── BottomControlDock.tsx     # Collapsible unified bottom dock (body focus, camera views, time scale, overlays)
 │   ├── TelemetryCard.tsx         # System/planet/moon telemetry, transit light curve, retrograde status & notes
 │   ├── DiscoveryPanel.tsx        # Habitable Zone Discovery Mode filters and ESI-ranked candidate explorer
+│   ├── StarClusterPanel.tsx      # Star Cluster View neighboring-star catalogue navigator & bearing telemetry
+│   ├── ScaleComparisonOverlay.tsx# D3-powered floating true-scale silhouette & orbital distance comparison overlay
 │   ├── OrbitalEventTicker.tsx    # Bottom bar tracking upcoming conjunctions, oppositions, and active eclipses
 │   ├── MoonPhasesPanel.tsx       # Satellite phase diagram and moon focus controls for planets with moons
 │   ├── ParallaxPanel.tsx         # Live stellar parallax baseline and arcsecond displacement readout
@@ -102,9 +106,11 @@ src/
 │   └── KeyboardShortcutsModal.tsx# Interactive reference for all keyboard shortcuts (?)
 ├── data/
 │   ├── __tests__/
-│   │   └── astrophysics.test.ts  # Vitest benchmarks for orbits, ESI, resonances, Hill spheres & eclipses
+│   │   └── astrophysics.test.ts  # Vitest benchmarks for orbits, ESI, resonances, Hill spheres, star cluster & scale comparison
 │   ├── systems.ts                # Star system catalog, Planckian star color profiles, Keplerian & retrograde solvers
 │   ├── habitability.ts           # Earth Similarity Index (ESI), insolation flux, and Discovery Mode filtering
+│   ├── starClusterCatalog.ts     # Gaia/Hipparcos neighboring star catalogue, J2000 ecliptic projection & nav web
+│   ├── scaleComparison.ts        # Cross-system planetary scale catalog, pairwise ratio math & comparison presets
 │   ├── orbitalEvents.ts          # Conjunction, opposition, periapsis, and eclipse prediction engine
 │   ├── hillSphereMetrics.ts      # Hill sphere, Roche limit, and sphere-of-influence (SOI) calculations
 │   ├── resonances.ts             # Mean-motion orbital resonance detection across planet pairs
@@ -117,6 +123,7 @@ src/
     ├── cameraController.ts       # Quintic smootherstep camera flight & orbiting-body tracking controller
     ├── pickingController.ts      # Layer-1 raycasting & screen-space proximity celestial target picker
     ├── labelProjector.ts         # Zero-GC 3D-to-screen DOM label projection helper
+    ├── starClusterLayer.ts       # Lazy-initialized 3D Star Cluster navigational background, distance rings & reticle
     ├── celestialModels.ts        # Procedural stars, planets, rings, moons, trails, beacons, dial & overlays
     ├── proceduralTextures.ts     # Canvas-generated equirectangular albedo, bump, cloud, night & lazy false-color maps
     ├── planetaryGeography.ts     # Procedural topographic and atmospheric feature synthesis
@@ -133,4 +140,4 @@ src/
 
 ## Keyboard Shortcuts
 
-Press `?` inside the app to view all shortcuts, including `Space` (play/pause), `1`–`5` (switch star systems), `←`/`→` (cycle bodies), `/` (Discovery Mode), `Z` (habitable zone), `V` (camera perspective), `S` (PNG screenshot), and `H` (Zen mode).
+Press `?` inside the app to view all shortcuts, including `Space` (play/pause), `1`–`5` (switch star systems), `←`/`→` (cycle bodies), `/` (Discovery Mode), `\` (Star Cluster View), `=` (Scale Comparison), `Z` (habitable zone), `V` (camera perspective), `S` (PNG screenshot), and `H` (Zen mode).

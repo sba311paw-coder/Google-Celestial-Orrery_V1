@@ -27,6 +27,23 @@ import {
   formatMass,
   formatPeriod,
 } from '../telemetryFormatters';
+import {
+  buildStarClusterLinks,
+  CLUSTER_SHELL_MAX_RADIUS,
+  CLUSTER_SHELL_MIN_RADIUS,
+  computeStarRelativeLayout,
+  DEFAULT_STAR_CLUSTER_FILTERS,
+  equatorialToEclipticCartesianLy,
+  filterStarClusterNodes,
+  mapDistanceLyToSceneRadius,
+} from '../starClusterCatalog';
+import {
+  buildScaleComparisonBodies,
+  computePairwiseScaleMetrics,
+  formatScaleMultiplier,
+  resolveDefaultComparisonPair,
+  SCALE_COMPARISON_PRESETS,
+} from '../scaleComparison';
 
 const solarSystem = STAR_SYSTEMS.find((s) => s.id === 'solar')!;
 const trappist1 = STAR_SYSTEMS.find((s) => s.id === 'trappist1')!;
@@ -231,3 +248,98 @@ describe('Telemetry formatters & orientation classifiers', () => {
     expect(formatMass(1.0)).toBe('1.000 M⊕');
   });
 });
+
+describe('Star Cluster View catalogue & navigational astrometry', () => {
+  it('preserves Euclidean distance under J2000 equatorial-to-ecliptic transformation', () => {
+    const vec = equatorialToEclipticCartesianLy(14.4953, -62.6795, 4.2465);
+    const norm = Math.hypot(vec.x, vec.y, vec.z);
+    expect(norm).toBeCloseTo(4.2465, 4);
+  });
+
+  it('re-centers the star catalogue around the active system with exact reciprocal distances', () => {
+    const solarLayout = computeStarRelativeLayout('solar');
+    const originSol = solarLayout.find((n) => n.isCurrentOrigin);
+    expect(originSol?.star.linkedSystemId).toBe('solar');
+    expect(originSol?.distanceFromOriginLy).toBe(0);
+
+    const proximaFromSol = solarLayout.find((n) => n.star.id === 'cat-proxima')!;
+    expect(proximaFromSol.distanceFromOriginLy).toBeCloseTo(4.2465, 3);
+
+    const t1Layout = computeStarRelativeLayout('trappist1');
+    const solFromT1 = t1Layout.find((n) => n.star.id === 'cat-sol')!;
+    const t1FromSol = solarLayout.find((n) => n.star.id === 'cat-trappist1')!;
+    expect(solFromT1.distanceFromOriginLy).toBeCloseTo(t1FromSol.distanceFromOriginLy, 3);
+    expect(solFromT1.distanceFromOriginLy).toBeCloseTo(40.66, 2);
+  });
+
+  it('maps interstellar distances monotonically into the surrounding 3D shell and builds valid nav links', () => {
+    const rNear = mapDistanceLyToSceneRadius(4.25);
+    const rMid = mapDistanceLyToSceneRadius(40.66);
+    const rFar = mapDistanceLyToSceneRadius(582);
+
+    expect(rNear).toBeGreaterThanOrEqual(CLUSTER_SHELL_MIN_RADIUS);
+    expect(rNear).toBeLessThan(rMid);
+    expect(rMid).toBeLessThan(rFar);
+    expect(rFar).toBeLessThanOrEqual(CLUSTER_SHELL_MAX_RADIUS);
+
+    const layout = computeStarRelativeLayout('solar');
+    const simulatedOnly = filterStarClusterNodes(layout, {
+      ...DEFAULT_STAR_CLUSTER_FILTERS,
+      shell: 'simulated',
+    });
+    // 4 other simulated star systems visible from Sol
+    expect(simulatedOnly).toHaveLength(4);
+    expect(simulatedOnly.every((n) => Boolean(n.star.linkedSystemId))).toBe(true);
+
+    const links = buildStarClusterLinks(layout, 2);
+    expect(links.length).toBeGreaterThan(20);
+    expect(links.every((l) => l.separationLy > 0 && l.fromId !== l.toId)).toBe(true);
+  });
+});
+
+describe('Scale Comparison catalog & pairwise ratios', () => {
+  it('resolves every curated preset to valid planets across all star systems', () => {
+    const catalog = buildScaleComparisonBodies(STAR_SYSTEMS);
+    const totalPlanets = STAR_SYSTEMS.reduce((sum, sys) => sum + sys.planets.length, 0);
+    expect(catalog).toHaveLength(totalPlanets);
+
+    const byKey = new Map(catalog.map((b) => [b.key, b]));
+    for (const preset of SCALE_COMPARISON_PRESETS) {
+      expect(byKey.has(preset.leftKey)).toBe(true);
+      expect(byKey.has(preset.rightKey)).toBe(true);
+    }
+  });
+
+  it('computes accurate diameter, volume, and orbital distance ratios for Earth vs Jupiter and Earth vs TRAPPIST-1 e', () => {
+    const catalog = buildScaleComparisonBodies(STAR_SYSTEMS);
+    const earth = catalog.find((b) => b.key === 'solar:earth')!;
+    const jupiter = catalog.find((b) => b.key === 'solar:jupiter')!;
+    const t1e = catalog.find((b) => b.key === 'trappist1:trappist-e')!;
+
+    const ej = computePairwiseScaleMetrics(earth, jupiter);
+    expect(ej.radiusRatioBtoA).toBeCloseTo(10.97, 1);
+    expect(ej.volumeRatioBtoA).toBeCloseTo(Math.pow(ej.radiusRatioBtoA, 3), 2);
+    expect(ej.orbitRatioBtoA).toBeCloseTo(5.2044, 3);
+    expect(formatScaleMultiplier(ej.volumeRatioBtoA)).toBe('1,321×');
+
+    const et = computePairwiseScaleMetrics(earth, t1e);
+    expect(et.radiusRatioBtoA).toBeCloseTo(5860 / 6371, 3);
+    expect(et.orbitRatioBtoA).toBeCloseTo(0.02925, 4);
+    expect(t1e.periapsisAU).toBeLessThanOrEqual(t1e.body.semiMajorAxisAU);
+    expect(t1e.apoapsisAU).toBeGreaterThanOrEqual(t1e.body.semiMajorAxisAU);
+  });
+
+  it('resolves smart default comparison pairs based on focused planet and active system', () => {
+    const catalog = buildScaleComparisonBodies(STAR_SYSTEMS);
+
+    const fromFocusedMars = resolveDefaultComparisonPair('solar', 'mars', catalog);
+    expect(fromFocusedMars).toEqual({ leftKey: 'solar:earth', rightKey: 'solar:mars' });
+
+    const fromKeplerOverview = resolveDefaultComparisonPair('kepler186', null, catalog);
+    expect(fromKeplerOverview).toEqual({
+      leftKey: 'solar:earth',
+      rightKey: 'kepler186:kepler186-f',
+    });
+  });
+});
+

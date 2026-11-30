@@ -24,6 +24,7 @@ export interface OrreryDisplaySettings {
   showResonances: boolean;
   showSpectralClasses: boolean;
   showRotation: boolean;
+  starClusterView: boolean;
   surfaceColorMode: SurfaceColorMode;
 }
 
@@ -55,5 +56,6 @@ export const DEFAULT_DISPLAY_SETTINGS: OrreryDisplaySettings = {
   showResonances: true,
   showSpectralClasses: false,
   showRotation: false,
+  starClusterView: false,
   surfaceColorMode: 'true-color',
 };
