@@ -1,0 +1,791 @@
+import React from 'react';
+import {
+  ChevronDown,
+  ChevronUp,
+  Compass,
+  Pause,
+  Play,
+  RotateCcw,
+  Sun,
+} from 'lucide-react';
+import { HabitabilityTier } from '../data/habitability';
+import { StarSystemData } from '../data/systems';
+import {
+  BooleanDisplaySettingKey,
+  OrreryDisplaySettings,
+} from '../types/displaySettings';
+import { CameraViewMode } from './OrreryViewport';
+
+interface BottomControlDockProps {
+  system: StarSystemData;
+  focusedBodyId: string | null;
+  onSelectBody: (bodyId: string | null) => void;
+  onResetOverview: () => void;
+  isPlaying: boolean;
+  onTogglePlay: () => void;
+  timeScaleDaysPerSec: number;
+  onChangeTimeScale: (val: number) => void;
+  onResetEpoch: () => void;
+  displaySettings: OrreryDisplaySettings;
+  onToggleSetting: (key: BooleanDisplaySettingKey) => void;
+  onUpdateSettings: (patch: Partial<OrreryDisplaySettings>) => void;
+  cameraViewMode: CameraViewMode;
+  onChangeCameraViewMode: (mode: CameraViewMode) => void;
+  discoveryMode?: boolean;
+  discoveryMatchIds?: Record<string, HabitabilityTier>;
+  dockCollapsed: boolean;
+  onToggleDockCollapsed: () => void;
+}
+
+const CAMERA_VIEW_MODES: Array<{ id: CameraViewMode; label: string }> = [
+  { id: 'top-down', label: 'Top-Down' },
+  { id: 'isometric', label: 'Isometric' },
+  { id: 'system-follow', label: 'System Follow' },
+];
+
+const SPEED_PRESETS = [
+  { label: '0.2 d/s', value: 0.2 },
+  { label: '1 d/s', value: 1 },
+  { label: '10 d/s', value: 10 },
+  { label: '60 d/s', value: 60 },
+  { label: '1 yr/s', value: 365.25 },
+];
+
+// Logarithmic slider mapping: slider [0..100] <-> [0.05 .. 730] days/sec
+function speedToSlider(speed: number): number {
+  const abs = Math.max(0.05, Math.min(730, Math.abs(speed)));
+  return ((Math.log10(abs) - Math.log10(0.05)) / (Math.log10(730) - Math.log10(0.05))) * 100;
+}
+
+function sliderToSpeed(sliderVal: number): number {
+  const t = Math.max(0, Math.min(100, sliderVal)) / 100;
+  const minLog = Math.log10(0.05);
+  const maxLog = Math.log10(730);
+  return Math.pow(10, minLog + t * (maxLog - minLog));
+}
+
+function formatTimeScale(daysPerSec: number): string {
+  const sign = daysPerSec < 0 ? '-' : '';
+  const abs = Math.abs(daysPerSec);
+  if (abs < 1) return `${sign}${abs.toFixed(2)} d/s`;
+  if (abs < 10) return `${sign}${abs.toFixed(1)} d/s`;
+  if (abs >= 360 && abs <= 370) return `${sign}1.0 yr/s`;
+  if (abs > 370) return `${sign}${(abs / 365.25).toFixed(1)} yr/s`;
+  return `${sign}${Math.round(abs)} d/s`;
+}
+
+export const BottomControlDock: React.FC<BottomControlDockProps> = ({
+  system,
+  focusedBodyId,
+  onSelectBody,
+  onResetOverview,
+  isPlaying,
+  onTogglePlay,
+  timeScaleDaysPerSec,
+  onChangeTimeScale,
+  onResetEpoch,
+  displaySettings,
+  onToggleSetting,
+  onUpdateSettings,
+  cameraViewMode,
+  onChangeCameraViewMode,
+  discoveryMode = false,
+  discoveryMatchIds,
+  dockCollapsed,
+  onToggleDockCollapsed,
+}) => {
+  const {
+    showOrbits,
+    showTrails,
+    showLabels,
+    showHabitableZone,
+    showOrreryDial,
+    showEclipticGrid,
+    showGravityWell,
+    showLagrangePoints,
+    showL4L5Labels,
+    showLagrangeContours,
+    showHillSphere,
+    showStabilityHeatmap,
+    showHeliopause,
+    parallaxView,
+    sunIntensity,
+    ambientLightEnabled,
+    dynamicLighting,
+    showVelocityVectors,
+    showRings,
+    showConstellations,
+    showResonances,
+    showSpectralClasses,
+    showRotation,
+    surfaceColorMode,
+  } = displaySettings;
+
+  const direction = timeScaleDaysPerSec < 0 ? -1 : 1;
+  const absSpeed = Math.abs(timeScaleDaysPerSec);
+  const sliderVal = speedToSlider(absSpeed);
+
+  const handleFlipDirection = () => {
+    onChangeTimeScale(-timeScaleDaysPerSec);
+  };
+
+  const bodies = [system.star, ...system.planets];
+
+  return (
+    <div className="pointer-events-none fixed bottom-9 left-1/2 -translate-x-1/2 z-30 w-[min(1260px,96vw)] overflow-hidden">
+      <div
+        className={`pb-2 transition-transform duration-300 ease-out ${
+          dockCollapsed ? 'translate-y-[calc(100%-26px)]' : 'translate-y-0'
+        }`}
+      >
+      {/* Collapse / Expand Tab */}
+      <div className="flex justify-center">
+        <button
+          type="button"
+          onClick={onToggleDockCollapsed}
+          className="pointer-events-auto flex items-center gap-1.5 px-3 py-1 rounded-t-lg border border-b-0 border-slate-800/90 bg-[#0a0f1c]/95 text-[11px] font-medium text-slate-300 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+        >
+          {dockCollapsed ? (
+            <>
+              <ChevronUp className="w-3.5 h-3.5 text-cyan-400" />
+              <span>Show Controls</span>
+            </>
+          ) : (
+            <>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+              <span>Hide Controls</span>
+            </>
+          )}
+        </button>
+      </div>
+
+      {/* Main Dock Container */}
+      <div className="pointer-events-auto rounded-xl border border-slate-800/90 bg-[#0a0f1c]/95 px-3.5 py-2.5 shadow-2xl space-y-2">
+        {/* Row 1: Body Quick-Focus Strip + Camera View Selector */}
+        <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 overflow-x-auto orrery-scroll pb-0.5 flex-1 min-w-0">
+            <button
+              type="button"
+              onClick={onResetOverview}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                focusedBodyId === null
+                  ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-400/50'
+                  : 'bg-slate-900/90 text-slate-300 border border-slate-800 hover:border-slate-700 hover:text-white'
+              }`}
+            >
+              <Compass className="w-3.5 h-3.5" />
+              <span>Overview</span>
+            </button>
+
+            <div className="w-px h-4 bg-slate-800 shrink-0 mx-0.5" />
+
+            {bodies.map((body) => {
+              const active = focusedBodyId === body.id;
+              const matchTier = discoveryMode ? discoveryMatchIds?.[body.id] : undefined;
+              const isDimmed = discoveryMode && body.kind !== 'star' && !matchTier && !active;
+              const bodyBtnClass = active
+                ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/60'
+                : matchTier === 'earth-like'
+                  ? 'bg-emerald-500/15 text-emerald-100 border border-emerald-400/60 hover:bg-emerald-500/25'
+                  : matchTier === 'hz-exomoon'
+                    ? 'bg-sky-500/15 text-sky-100 border border-sky-400/55 hover:bg-sky-500/25'
+                    : matchTier === 'hz-edge'
+                      ? 'bg-amber-500/15 text-amber-100 border border-amber-400/55 hover:bg-amber-500/25'
+                      : isDimmed
+                        ? 'bg-slate-900/50 text-slate-400 border border-slate-800/70 opacity-45 hover:opacity-90 hover:text-white'
+                        : 'bg-slate-900/70 text-slate-300 border border-slate-800/80 hover:border-slate-700 hover:text-white';
+              return (
+                <button
+                  key={body.id}
+                  type="button"
+                  onClick={() => onSelectBody(body.id)}
+                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${bodyBtnClass}`}
+                >
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: body.swatchColor }}
+                  />
+                  <span>{body.name.replace('TRAPPIST-1 ', 'T1-').replace('Kepler-186 ', 'K186-').replace('55 Cancri ', '55 Cnc ')}</span>
+                  {matchTier && (
+                    <span
+                      className={`font-mono-tabular text-[10px] ${
+                        matchTier === 'earth-like'
+                          ? 'text-emerald-300'
+                          : matchTier === 'hz-exomoon'
+                            ? 'text-sky-300'
+                            : 'text-amber-300'
+                      }`}
+                    >
+                      HZ
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="hidden sm:block w-px h-5 bg-slate-800 shrink-0" />
+
+          {/* Camera Perspective Selector */}
+          <div
+            role="group"
+            aria-label="Camera perspective"
+            className="flex items-center gap-0.5 p-0.5 rounded-lg border border-slate-800 bg-[#070b14] shrink-0"
+          >
+            {CAMERA_VIEW_MODES.map((mode) => {
+              const active = cameraViewMode === mode.id;
+              return (
+                <button
+                  key={mode.id}
+                  type="button"
+                  onClick={() => onChangeCameraViewMode(mode.id)}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/50'
+                      : 'text-slate-400 border border-transparent hover:text-slate-200 hover:bg-slate-800/60'
+                  }`}
+                >
+                  {mode.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Row 2: Time-Scale Playback & Layer Visibility Controls */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1.5 border-t border-slate-800/80">
+          {/* Playback & Speed Group */}
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={onTogglePlay}
+              title={isPlaying ? 'Pause simulation (Space)' : 'Play simulation (Space)'}
+              className="flex items-center justify-center w-8 h-8 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-medium transition-colors shrink-0 cursor-pointer"
+            >
+              {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleFlipDirection}
+              title="Reverse time direction (R)"
+              className={`px-2 py-1 rounded-md text-[11px] font-mono-tabular border transition-colors shrink-0 cursor-pointer whitespace-nowrap ${
+                direction < 0
+                  ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                  : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-white'
+              }`}
+            >
+              {direction < 0 ? 'REV' : 'FWD'}
+            </button>
+
+            <div className="flex items-center gap-2">
+              <input
+                type="range"
+                min={0}
+                max={100}
+                step={0.5}
+                value={sliderVal}
+                aria-label="Simulation time scale"
+                onChange={(e) => {
+                  const nextMag = sliderToSpeed(Number(e.target.value));
+                  onChangeTimeScale(nextMag * direction);
+                }}
+                className="orrery-slider w-24 sm:w-32"
+              />
+              <span
+                className={`font-mono-tabular text-xs font-medium w-[68px] text-right whitespace-nowrap transition-colors ${
+                  isPlaying && absSpeed > 500 ? 'text-fuchsia-300' : 'text-cyan-300'
+                }`}
+              >
+                {isPlaying ? formatTimeScale(timeScaleDaysPerSec) : 'Paused'}
+              </span>
+            </div>
+
+            <div className="hidden md:flex items-center gap-1 pl-1">
+              {SPEED_PRESETS.map((preset) => {
+                const isSelected = Math.abs(absSpeed - preset.value) / preset.value < 0.08;
+                return (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => onChangeTimeScale(preset.value * direction)}
+                    className={`px-2 py-1 rounded text-[11px] font-mono-tabular transition-colors cursor-pointer whitespace-nowrap ${
+                      isSelected
+                        ? 'bg-slate-700 text-white'
+                        : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/70'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              onClick={onResetEpoch}
+              title="Reset orbital epoch (0)"
+              className="p-1.5 rounded-md border border-slate-800 bg-slate-900/90 text-slate-400 hover:text-white hover:border-slate-700 transition-colors cursor-pointer shrink-0"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {/* Layer Visibility Toggles */}
+          <div className="flex flex-wrap items-center gap-1">
+            {(
+              [
+                { label: 'Orbits', shortcut: 'O', active: showOrbits, key: 'showOrbits' },
+                { label: 'Trails', shortcut: 'T', active: showTrails, key: 'showTrails' },
+                { label: 'Labels', shortcut: 'L', active: showLabels, key: 'showLabels' },
+                { label: 'HZ Band', shortcut: 'Z', active: showHabitableZone, key: 'showHabitableZone' },
+                { label: 'Dial', shortcut: 'D', active: showOrreryDial, key: 'showOrreryDial' },
+                { label: 'Ecliptic Grid', shortcut: 'E', active: showEclipticGrid, key: 'showEclipticGrid' },
+              ] as Array<{
+                label: string;
+                shortcut: string;
+                active: boolean;
+                key: BooleanDisplaySettingKey;
+              }>
+            ).map((item) => (
+              <button
+                key={item.label}
+                type="button"
+                aria-pressed={item.active}
+                onClick={() => onToggleSetting(item.key)}
+                title={`Toggle ${item.label} (${item.shortcut})`}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  item.active
+                    ? 'bg-slate-800 border-slate-600 text-slate-100'
+                    : 'bg-slate-900/60 border-slate-800/80 text-slate-500 hover:text-slate-300'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Row 3: Global Scene Lighting, Surface Albedo Mapping & Analytical Overlays */}
+        <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-slate-800/80">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <label
+              htmlFor="sun-intensity-slider"
+              className="flex items-center gap-1.5 text-xs text-slate-300 whitespace-nowrap shrink-0"
+            >
+              <Sun className="w-3.5 h-3.5 text-amber-400 shrink-0" aria-hidden="true" />
+              <span>Sun</span>
+              <input
+                id="sun-intensity-slider"
+                type="range"
+                min={0}
+                max={2.5}
+                step={0.05}
+                value={sunIntensity}
+                aria-label="Sun light intensity"
+                onChange={(e) => onUpdateSettings({ sunIntensity: Number(e.target.value) })}
+                className="orrery-slider w-14 sm:w-16"
+              />
+              <span className="font-mono-tabular text-xs font-medium text-amber-300 w-9 text-right whitespace-nowrap">
+                {Math.round(sunIntensity * 100)}%
+              </span>
+            </label>
+
+            <div className="hidden sm:block w-px h-3.5 bg-slate-800 shrink-0" />
+
+            <div
+              role="group"
+              aria-label="Planetary surface color mode"
+              className="flex items-center gap-0.5 p-0.5 rounded-lg border border-slate-800 bg-[#070b14] shrink-0"
+            >
+              <button
+                type="button"
+                onClick={() => onUpdateSettings({ surfaceColorMode: 'true-color' })}
+                aria-pressed={surfaceColorMode === 'true-color'}
+                title="Render planets in natural True Surface Color (M)"
+                className={`px-2 py-1 rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60 ${
+                  surfaceColorMode === 'true-color'
+                    ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/50'
+                    : 'text-slate-400 border border-transparent hover:text-slate-200 hover:bg-slate-800/60'
+                }`}
+              >
+                True Surface Color
+              </button>
+              <button
+                type="button"
+                onClick={() => onUpdateSettings({ surfaceColorMode: 'false-albedo' })}
+                aria-pressed={surfaceColorMode === 'false-albedo'}
+                title="Switch to False Color Albedo Mapping to highlight geological surface features (M)"
+                className={`px-2 py-1 rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60 ${
+                  surfaceColorMode === 'false-albedo'
+                    ? 'bg-amber-500/20 text-amber-200 border border-amber-400/55'
+                    : 'text-slate-400 border border-transparent hover:text-slate-200 hover:bg-slate-800/60'
+                }`}
+              >
+                False Color Albedo Mapping
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1 min-w-0">
+            <button
+              type="button"
+              onClick={() => onToggleSetting('showGravityWell')}
+              aria-pressed={showGravityWell}
+              title="Toggle 3D spacetime curvature gravity wells around massive bodies (F)"
+              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/60 ${
+                showGravityWell
+                  ? 'bg-violet-500/20 border-violet-400/60 text-violet-200'
+                  : 'bg-slate-900/60 border-slate-800/80 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <span>Gravity Well</span>
+              <span
+                className={`font-mono-tabular ${
+                  showGravityWell ? 'text-violet-300' : 'text-slate-500'
+                }`}
+              >
+                {showGravityWell ? 'On' : 'Off'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onToggleSetting('showHillSphere')}
+              aria-pressed={showHillSphere}
+              title="Toggle Hill sphere, Roche lobe & SOI boundaries; hover any body to measure capacity & radii (K)"
+              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60 ${
+                showHillSphere
+                  ? 'bg-indigo-500/20 border-indigo-400/55 text-indigo-200'
+                  : 'bg-slate-900/60 border-slate-800/80 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <span>Hill Sphere</span>
+              <span
+                className={`font-mono-tabular ${
+                  showHillSphere ? 'text-indigo-300' : 'text-slate-500'
+                }`}
+              >
+                {showHillSphere ? 'On' : 'Off'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onToggleSetting('showStabilityHeatmap')}
+              aria-pressed={showStabilityHeatmap}
+              title="Toggle Hill sphere gravitational stability heatmap gradient (cool blue stable basin to pulsed-red Roche limit) (,)"
+              className={`flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/60 ${
+                showStabilityHeatmap
+                  ? showHillSphere
+                    ? 'bg-sky-500/18 border-sky-400/60 text-sky-100'
+                    : 'bg-sky-500/8 border-sky-500/35 text-sky-300/80'
+                  : 'bg-slate-900/60 border-slate-800/80 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className="w-2.5 h-1.5 rounded-sm shrink-0"
+                style={{
+                  background: 'linear-gradient(90deg, #2563eb 0%, #38bdf8 45%, #ef4444 100%)',
+                }}
+              />
+              <span>Stability Heatmap</span>
+              <span
+                className={`font-mono-tabular ${
+                  showStabilityHeatmap
+                    ? showHillSphere
+                      ? 'text-sky-300'
+                      : 'text-sky-400/70'
+                    : 'text-slate-500'
+                }`}
+              >
+                {showStabilityHeatmap ? 'On' : 'Off'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onToggleSetting('showHeliopause')}
+              aria-pressed={showHeliopause}
+              title="Toggle heliopause & termination shock spherical boundary (B)"
+              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60 ${
+                showHeliopause
+                  ? 'bg-sky-500/15 border-sky-400/55 text-sky-200'
+                  : 'bg-slate-900/60 border-slate-800/80 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <span>Heliopause</span>
+              <span
+                className={`font-mono-tabular ${
+                  showHeliopause ? 'text-sky-300' : 'text-slate-500'
+                }`}
+              >
+                {showHeliopause ? 'On' : 'Off'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onToggleSetting('showLagrangePoints')}
+              aria-pressed={showLagrangePoints}
+              title="Toggle L1–L5 Lagrange gravitational stability points (G)"
+              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60 ${
+                showLagrangePoints
+                  ? 'bg-emerald-500/15 border-emerald-400/55 text-emerald-200'
+                  : 'bg-slate-900/60 border-slate-800/80 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <span>L1–L5 Points</span>
+              <span
+                className={`font-mono-tabular ${
+                  showLagrangePoints ? 'text-emerald-300' : 'text-slate-500'
+                }`}
+              >
+                {showLagrangePoints ? 'On' : 'Off'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onToggleSetting('showL4L5Labels')}
+              aria-pressed={showL4L5Labels}
+              title="Independently toggle persistent camera-facing L4 & L5 Trojan labels"
+              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 ${
+                showL4L5Labels
+                  ? showLagrangePoints
+                    ? 'bg-emerald-500/15 border-emerald-400/55 text-emerald-200'
+                    : 'bg-emerald-500/8 border-emerald-500/30 text-emerald-300/75'
+                  : 'bg-slate-900/60 border-slate-800/80 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <span>L4/L5 Labels</span>
+              <span
+                className={`font-mono-tabular ${
+                  showL4L5Labels
+                    ? showLagrangePoints
+                      ? 'text-emerald-300'
+                      : 'text-emerald-400/70'
+                    : 'text-slate-500'
+                }`}
+              >
+                {showL4L5Labels ? 'On' : 'Off'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onToggleSetting('showLagrangeContours')}
+              aria-pressed={showLagrangeContours}
+              title="Toggle dynamic L1–L5 Lagrange stability contour plots around gas giants & host star (J)"
+              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400/60 ${
+                showLagrangeContours
+                  ? 'bg-teal-500/20 border-teal-400/60 text-teal-200'
+                  : 'bg-slate-900/60 border-slate-800/80 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <span>L1–L5 Contours</span>
+              <span
+                className={`font-mono-tabular ${
+                  showLagrangeContours ? 'text-teal-300' : 'text-slate-500'
+                }`}
+              >
+                {showLagrangeContours ? 'On' : 'Off'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onToggleSetting('parallaxView')}
+              aria-pressed={parallaxView}
+              title="Toggle stellar parallax displacement visualization (P)"
+              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60 ${
+                parallaxView
+                  ? 'bg-cyan-500/20 border-cyan-400/60 text-cyan-200'
+                  : 'bg-slate-900/60 border-slate-800/80 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <span>Parallax View</span>
+              <span
+                className={`font-mono-tabular ${
+                  parallaxView ? 'text-cyan-300' : 'text-slate-500'
+                }`}
+              >
+                {parallaxView ? 'On' : 'Off'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onToggleSetting('showVelocityVectors')}
+              aria-pressed={showVelocityVectors}
+              title="Toggle visible velocity vector arrow & trailing lines for the focused planetary body (W)"
+              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 ${
+                showVelocityVectors
+                  ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
+                  : 'bg-slate-900/60 border-slate-800/80 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <span>Velocity Vectors</span>
+              <span
+                className={`font-mono-tabular ${
+                  showVelocityVectors ? 'text-emerald-300' : 'text-slate-500'
+                }`}
+              >
+                {showVelocityVectors ? 'On' : 'Off'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onToggleSetting('dynamicLighting')}
+              aria-pressed={dynamicLighting}
+              title="Toggle ray-traced planetary, ring & moon eclipse shadows (Y)"
+              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60 ${
+                dynamicLighting
+                  ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
+                  : 'bg-slate-900/60 border-slate-800/80 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <span>Dynamic Lighting</span>
+              <span
+                className={`font-mono-tabular ${
+                  dynamicLighting ? 'text-amber-300' : 'text-slate-500'
+                }`}
+              >
+                {dynamicLighting ? 'On' : 'Off'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onToggleSetting('ambientLightEnabled')}
+              aria-pressed={ambientLightEnabled}
+              title="Toggle ambient starlight fill on planet night sides (A)"
+              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60 ${
+                ambientLightEnabled
+                  ? 'bg-cyan-500/15 border-cyan-400/50 text-cyan-200'
+                  : 'bg-slate-900/60 border-slate-800/80 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <span>Ambient Starlight</span>
+              <span
+                className={`font-mono-tabular ${
+                  ambientLightEnabled ? 'text-cyan-300' : 'text-slate-500'
+                }`}
+              >
+                {ambientLightEnabled ? 'On' : 'Off'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onToggleSetting('showRings')}
+              aria-pressed={showRings}
+              title="Toggle procedural 3D ring systems for gas & ice giants (I)"
+              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60 ${
+                showRings
+                  ? 'bg-amber-500/15 border-amber-400/50 text-amber-200'
+                  : 'bg-slate-900/60 border-slate-800/80 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <span>Show Rings</span>
+              <span
+                className={`font-mono-tabular ${
+                  showRings ? 'text-amber-300' : 'text-slate-500'
+                }`}
+              >
+                {showRings ? 'On' : 'Off'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onToggleSetting('showConstellations')}
+              aria-pressed={showConstellations}
+              title="Toggle celestial sphere zodiac constellations background mapping (U)"
+              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/60 ${
+                showConstellations
+                  ? 'bg-sky-500/20 border-sky-400/60 text-sky-200'
+                  : 'bg-slate-900/60 border-slate-800/80 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <span>Show Constellations</span>
+              <span
+                className={`font-mono-tabular ${
+                  showConstellations ? 'text-sky-300' : 'text-slate-500'
+                }`}
+              >
+                {showConstellations ? 'On' : 'Off'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onToggleSetting('showResonances')}
+              aria-pressed={showResonances}
+              title="Toggle orbital resonance synchronization beams & conjunction indicators (X)"
+              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60 ${
+                showResonances
+                  ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
+                  : 'bg-slate-900/60 border-slate-800/80 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <span>Resonances</span>
+              <span
+                className={`font-mono-tabular ${
+                  showResonances ? 'text-amber-300' : 'text-slate-500'
+                }`}
+              >
+                {showResonances ? 'On' : 'Off'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onToggleSetting('showSpectralClasses')}
+              aria-pressed={showSpectralClasses}
+              title="Toggle color-coded spectral classification halos around stars (Q)"
+              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-yellow-400/60 ${
+                showSpectralClasses
+                  ? 'bg-yellow-500/20 border-yellow-400/60 text-yellow-200'
+                  : 'bg-slate-900/60 border-slate-800/80 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <span>Show Spectral Classes</span>
+              <span
+                className={`font-mono-tabular ${
+                  showSpectralClasses ? 'text-yellow-300' : 'text-slate-500'
+                }`}
+              >
+                {showSpectralClasses ? 'On' : 'Off'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onToggleSetting('showRotation')}
+              aria-pressed={showRotation}
+              title="Toggle 3D sidereal rotation & day/night terminator cycle visualizer (;)"
+              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60 ${
+                showRotation
+                  ? 'bg-cyan-500/20 border-cyan-400/60 text-cyan-200'
+                  : 'bg-slate-900/60 border-slate-800/80 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <span>Show Rotation</span>
+              <span
+                className={`font-mono-tabular ${
+                  showRotation ? 'text-cyan-300' : 'text-slate-500'
+                }`}
+              >
+                {showRotation ? 'On' : 'Off'}
+              </span>
+            </button>
+          </div>
+        </div>
+      </div>
+      </div>
+    </div>
+  );
+};
