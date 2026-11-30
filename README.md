@@ -37,10 +37,10 @@ Whether you are inspecting the Earth–Moon eclipse geometry, exploring resonant
 
 ### Option 1: Download as a ZIP (No Git Required)
 
-1. Open the repository on GitHub: `https://github.com/sba311paw-coder/Google-Celestial-Orrery`.
+1. Open the repository on GitHub: `https://github.com/sba311paw-coder/Google-Celestial-Orrery_V1`.
 2. Click the green **`<> Code`** button near the top right of the repository page.
 3. Select **Download ZIP** and extract the archive to a folder on your computer.
-4. Open a terminal in the extracted `Google-Celestial-Orrery` folder, install dependencies, and start the app:
+4. Open a terminal in the extracted `Google-Celestial-Orrery_V1` folder, install dependencies, and start the app:
    ```bash
    npm install
    npm run dev
@@ -51,8 +51,8 @@ Whether you are inspecting the Earth–Moon eclipse geometry, exploring resonant
 
 1. Clone the repository and enter the project directory:
    ```bash
-   git clone https://github.com/sba311paw-coder/Google-Celestial-Orrery.git
-   cd Google-Celestial-Orrery
+   git clone https://github.com/sba311paw-coder/Google-Celestial-Orrery_V1.git
+   cd Google-Celestial-Orrery_V1
    ```
 2. Install dependencies:
    ```bash
