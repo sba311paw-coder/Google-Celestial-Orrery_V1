@@ -19,6 +19,13 @@ import {
   loadUserPlanetNotes,
   saveUserPlanetNote,
 } from '../data/planetaryNotes';
+import {
+  computeLightTimeSeconds,
+  formatLightTimeCompact,
+  formatLightTimeDetailed,
+  LightDelayScaleMode,
+} from '../data/lightTravelDelay';
+import { getRealAudioRecordingForBody } from '../data/realSpaceAudio';
 import { CelestialBodyData, StarSystemData } from '../data/systems';
 import {
   detectSystemResonances,
@@ -32,6 +39,7 @@ import {
 import {
   classifyAxialOrientation,
   classifyOrbitalInclination,
+  computeRetrogradeVisualMetrics,
   computeSiderealPeriodDays,
   EARTH_RADIUS_KM,
   EARTH_SUN_TIDAL_MS2,
@@ -48,12 +56,16 @@ import {
   SOLAR_MASS_IN_EARTH,
 } from '../data/telemetryFormatters';
 import { LiveBodyTelemetry } from './OrreryViewport';
+import { RealSpaceAudioPlayer } from './RealSpaceAudioPlayer';
 
 interface TelemetryCardProps {
   system: StarSystemData;
   focusedBodyId: string | null;
   focusedMoonId?: string | null;
   liveTelemetry: Record<string, LiveBodyTelemetry>;
+  lightTravelDelay?: boolean;
+  lightDelayScale?: LightDelayScaleMode;
+  onChangeLightDelayScale?: (scale: LightDelayScaleMode) => void;
   onSelectBody: (bodyId: string | null) => void;
   onSelectMoon?: (bodyId: string, moonId: string) => void;
   onResetOverview: () => void;
@@ -66,13 +78,18 @@ export const TelemetryCard: React.FC<TelemetryCardProps> = ({
   focusedBodyId,
   focusedMoonId = null,
   liveTelemetry,
+  lightTravelDelay = false,
+  lightDelayScale = 'visual',
+  onChangeLightDelayScale,
   onSelectBody,
   onSelectMoon,
   onResetOverview,
   onOpenCompare,
   onOpenNotes,
 }) => {
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 1024 : false
+  );
   const [userNotes, setUserNotes] = useState<Record<string, string>>(() => loadUserPlanetNotes());
   const activeNoteTargetId = focusedMoonId ?? focusedBodyId ?? '';
   const [draftNote, setDraftNote] = useState<string>(() =>
@@ -97,6 +114,11 @@ export const TelemetryCard: React.FC<TelemetryCardProps> = ({
   const activeBody = focusedBodyId
     ? orderedBodies.find((b) => b.id === focusedBodyId) ?? null
     : null;
+
+  const realAudioRecording = useMemo(
+    () => getRealAudioRecordingForBody(system.id, activeBody?.id ?? null, focusedMoonId),
+    [system.id, activeBody?.id, focusedMoonId]
+  );
 
   const transitCurve = useMemo(() => {
     if (!activeBody || activeBody.kind === 'star') return null;
@@ -158,9 +180,14 @@ export const TelemetryCard: React.FC<TelemetryCardProps> = ({
     const overviewResonances = (
       adjacentResonances.length >= 2 ? adjacentResonances : systemResonances
     ).slice(0, 6);
+    const overviewStarShortName =
+      system.id === 'solar' ? 'Sun' : system.star.name.replace(/\s*\([^)]*\)/g, '');
+    const retrogradePlanets = system.planets.filter(
+      (p) => liveTelemetry[p.id]?.apparentMotion?.state === 'retrograde'
+    );
 
     return (
-      <aside className="pointer-events-auto w-[310px] sm:w-[336px] max-h-[calc(100vh-296px)] flex flex-col rounded-xl border border-slate-800/90 bg-[#0a0f1c]/92 text-slate-100 shadow-2xl">
+      <aside className="pointer-events-auto w-[min(310px,calc(100vw-1.5rem))] sm:w-[336px] max-h-[42dvh] lg:max-h-[calc(100vh-296px)] flex flex-col rounded-xl border border-slate-800/90 bg-[#0a0f1c]/92 text-slate-100 shadow-2xl">
         <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-800/80">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
@@ -171,6 +198,15 @@ export const TelemetryCard: React.FC<TelemetryCardProps> = ({
               <h2 className="font-display text-sm font-semibold text-white truncate">
                 {system.name}
               </h2>
+              {retrogradePlanets.length > 0 && (
+                <span
+                  title={`${retrogradePlanets.length} planet${retrogradePlanets.length === 1 ? '' : 's'} currently in apparent retrograde motion relative to ${overviewStarShortName}`}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-rose-500/45 bg-rose-500/15 text-[9px] font-mono-tabular font-semibold uppercase tracking-wide text-rose-300 shrink-0"
+                >
+                  <Rewind className="w-2.5 h-2.5 text-rose-400" aria-hidden="true" />
+                  <span>{retrogradePlanets.length} Retro</span>
+                </span>
+              )}
             </div>
             <p className="text-[11px] text-slate-400 truncate mt-0.5">
               {system.constellation} ·{' '}
@@ -241,6 +277,118 @@ export const TelemetryCard: React.FC<TelemetryCardProps> = ({
                 </div>
               </div>
             </div>
+
+            {lightTravelDelay &&
+              (() => {
+                const distancesAU = system.planets
+                  .map((p) => liveTelemetry[p.id]?.distanceAU ?? p.semiMajorAxisAU)
+                  .filter((d) => d > 0);
+                const minLightSec =
+                  distancesAU.length > 0 ? computeLightTimeSeconds(Math.min(...distancesAU)) : 0;
+                const maxLightSec =
+                  distancesAU.length > 0 ? computeLightTimeSeconds(Math.max(...distancesAU)) : 0;
+                return (
+                  <div className="rounded-lg border border-amber-500/40 bg-amber-950/20 px-2.5 py-2 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-medium text-amber-200">
+                        Light-Travel Delay
+                      </span>
+                      {onChangeLightDelayScale && (
+                        <div className="flex items-center gap-0.5 p-0.5 rounded border border-amber-500/30 bg-[#060a14]">
+                          <button
+                            type="button"
+                            onClick={() => onChangeLightDelayScale('visual')}
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-mono-tabular cursor-pointer transition-colors ${
+                              lightDelayScale === 'visual'
+                                ? 'bg-amber-500/25 text-amber-200'
+                                : 'text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            c/1500
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onChangeLightDelayScale('exact')}
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-mono-tabular cursor-pointer transition-colors ${
+                              lightDelayScale === 'exact'
+                                ? 'bg-amber-500/25 text-amber-200'
+                                : 'text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            1c Exact
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex items-baseline justify-between gap-2 text-[11px]">
+                      <span className="text-slate-400">Starlight Span</span>
+                      <span className="font-mono-tabular font-medium text-amber-300">
+                        {minLightSec === maxLightSec
+                          ? formatLightTimeCompact(minLightSec)
+                          : `${formatLightTimeCompact(minLightSec)} – ${formatLightTimeCompact(maxLightSec)}`}
+                      </span>
+                    </div>
+                    <p className="text-[10px] text-slate-300 leading-snug">
+                      Planets render at retarded emission epochs; golden ghost rings mark their
+                      true instantaneous orbital positions.
+                    </p>
+                  </div>
+                );
+              })()}
+
+            {retrogradePlanets.length > 0 && (
+              <div
+                role="status"
+                className="rounded-lg border border-rose-500/45 bg-rose-950/25 px-2.5 py-2 space-y-1.5"
+              >
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="inline-flex items-center gap-1.5 font-medium text-rose-200">
+                    <Rewind className="w-3.5 h-3.5 text-rose-400 shrink-0" aria-hidden="true" />
+                    <span>Apparent Retrograde Active</span>
+                  </span>
+                  <span className="font-mono-tabular text-[10px] text-rose-300/90">
+                    rel. {overviewStarShortName}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {retrogradePlanets.map((planet) => {
+                    const am = liveTelemetry[planet.id]?.apparentMotion;
+                    const metrics = am
+                      ? computeRetrogradeVisualMetrics(
+                          am.angularRateDegPerDay,
+                          planet.orbitalPeriodDays,
+                          am.state
+                        )
+                      : null;
+                    const shortLabel = planet.name
+                      .replace('TRAPPIST-1 ', 'T1-')
+                      .replace('Kepler-186 ', 'K186-')
+                      .replace('55 Cancri ', '55 Cnc ')
+                      .replace(/\s*\([^)]*\)/g, '');
+                    return (
+                      <button
+                        key={planet.id}
+                        type="button"
+                        onClick={() => onSelectBody(planet.id)}
+                        title={`Focus ${planet.name} — apparent westward retrograde drift (${metrics?.formattedRate ?? 'retrograde'})`}
+                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded border border-rose-500/40 bg-[#060a14] hover:border-rose-400/70 hover:bg-rose-950/40 text-[10px] text-slate-100 transition-colors cursor-pointer"
+                      >
+                        <span
+                          className="w-1.5 h-1.5 rounded-full shrink-0"
+                          style={{ backgroundColor: planet.swatchColor }}
+                        />
+                        <span className="font-medium">{shortLabel}</span>
+                        {metrics && (
+                          <span className="font-mono-tabular text-rose-300">
+                            {metrics.formattedRate}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {/* Planetary Orbital Periods Quick Table */}
             <div className="pt-2.5 border-t border-slate-800/80 space-y-1.5">
@@ -459,10 +607,38 @@ export const TelemetryCard: React.FC<TelemetryCardProps> = ({
     }
   };
 
+  const apparentMotion = !isStar ? live?.apparentMotion ?? null : null;
+  const isApparentRetrograde = apparentMotion?.state === 'retrograde';
+  const isApparentStationary = apparentMotion?.state === 'stationary';
+  const retroMetrics =
+    apparentMotion && !isStar
+      ? computeRetrogradeVisualMetrics(
+          apparentMotion.angularRateDegPerDay,
+          activeBody.orbitalPeriodDays,
+          apparentMotion.state
+        )
+      : null;
+
   return (
-    <aside className="pointer-events-auto w-[316px] sm:w-[344px] max-h-[calc(100vh-296px)] flex flex-col rounded-xl border border-slate-800/90 bg-[#0a0f1c]/94 text-slate-100 shadow-2xl">
+    <aside
+      className={`pointer-events-auto w-[min(316px,calc(100vw-1.5rem))] sm:w-[344px] max-h-[42dvh] lg:max-h-[calc(100vh-296px)] flex flex-col rounded-xl border bg-[#0a0f1c]/94 text-slate-100 shadow-2xl transition-colors ${
+        isApparentRetrograde
+          ? 'border-rose-500/65 shadow-[0_0_24px_rgba(244,63,94,0.14)]'
+          : isApparentStationary
+            ? 'border-amber-500/55'
+            : 'border-slate-800/90'
+      }`}
+    >
       {/* Header */}
-      <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-800/80 shrink-0">
+      <div
+        className={`flex items-center justify-between gap-2 px-4 py-3 border-b shrink-0 ${
+          isApparentRetrograde
+            ? 'border-rose-500/35 bg-rose-950/15'
+            : isApparentStationary
+              ? 'border-amber-500/30 bg-amber-950/10'
+              : 'border-slate-800/80'
+        }`}
+      >
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <span
@@ -472,6 +648,25 @@ export const TelemetryCard: React.FC<TelemetryCardProps> = ({
             <h2 className="font-display text-base font-semibold text-white truncate">
               {activeBody.name}
             </h2>
+            {isApparentRetrograde && apparentMotion && (
+              <span
+                role="status"
+                title={`Currently in apparent retrograde motion relative to ${starShortName} (viewed from ${apparentMotion.observerName})`}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-rose-500/55 bg-rose-500/20 text-[9px] font-mono-tabular font-semibold uppercase tracking-wide text-rose-200 shrink-0"
+              >
+                <Rewind className="w-2.5 h-2.5 text-rose-300" aria-hidden="true" />
+                <span>Retrograde</span>
+              </span>
+            )}
+            {isApparentStationary && apparentMotion && (
+              <span
+                role="status"
+                title={`Stationary turnaround between prograde and retrograde motion relative to ${starShortName} (viewed from ${apparentMotion.observerName})`}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-amber-500/50 bg-amber-500/15 text-[9px] font-mono-tabular font-semibold uppercase tracking-wide text-amber-200 shrink-0"
+              >
+                <span>Stationary</span>
+              </span>
+            )}
           </div>
           <div className="text-[11px] text-slate-400 truncate mt-0.5">
             <span>{activeBody.spectralOrClass}</span>
@@ -584,6 +779,12 @@ export const TelemetryCard: React.FC<TelemetryCardProps> = ({
               <p className="text-[11px] text-slate-200 leading-relaxed pt-1 border-t border-sky-500/20">
                 {selectedMoonDetail.features}
               </p>
+
+              {realAudioRecording && realAudioRecording.moonId === selectedMoonSpec.id && (
+                <div className="pt-1.5 border-t border-sky-500/20">
+                  <RealSpaceAudioPlayer recording={realAudioRecording} />
+                </div>
+              )}
             </div>
           )}
           {/* Live Relative Distance to Sun / Host Star & Orbital State (for planets) */}
@@ -687,27 +888,46 @@ export const TelemetryCard: React.FC<TelemetryCardProps> = ({
                   </span>
                 </div>
 
-                {/* Dynamic Apparent Retrograde Motion Indicator against Background Stars */}
-                {live?.apparentMotion &&
+                {/* Dynamic Apparent Retrograde Motion Visual Indicator relative to Host Star */}
+                {apparentMotion &&
+                  retroMetrics &&
                   (() => {
-                    const am = live.apparentMotion;
-                    const rateAbs = Math.abs(am.angularRateDegPerDay);
-                    const rateSign = am.angularRateDegPerDay < 0 ? '−' : '+';
-                    const formattedRate =
-                      rateAbs >= 0.05
-                        ? `${rateSign}${rateAbs.toFixed(2)}°/d`
-                        : `${rateSign}${(rateAbs * 60).toFixed(2)}′/d`;
-                    const isRetro = am.state === 'retrograde';
-                    const isStationary = am.state === 'stationary';
+                    const am = apparentMotion;
+                    const isRetro = retroMetrics.isRetrograde;
+                    const isStationary = retroMetrics.isStationary;
+                    // Track spans x=12 to x=252 (width 240); center 0-point at x=132
+                    const trackLeft = 12;
+                    const trackWidth = 240;
+                    const centerX = 132;
+                    const markerX = trackLeft + (retroMetrics.markerPercent / 100) * trackWidth;
+                    const fillX = Math.min(centerX, markerX);
+                    const fillW = Math.max(2, Math.abs(markerX - centerX));
+                    const accentColor = isRetro
+                      ? '#f43f5e'
+                      : isStationary
+                        ? '#fbbf24'
+                        : '#34d399';
+                    const accentLight = isRetro
+                      ? '#fda4af'
+                      : isStationary
+                        ? '#fde68a'
+                        : '#6ee7b7';
                     return (
                       <div
                         role="status"
-                        className={`rounded-lg border px-2.5 py-2 space-y-1 transition-colors ${
+                        aria-label={
                           isRetro
-                            ? 'border-rose-500/50 bg-rose-500/12'
+                            ? `${activeBody.name} is experiencing apparent retrograde motion relative to ${starShortName}`
                             : isStationary
-                              ? 'border-amber-500/45 bg-amber-500/10'
-                              : 'border-slate-800/80 bg-[#060a14]/70'
+                              ? `${activeBody.name} is at a stationary turnaround relative to ${starShortName}`
+                              : `${activeBody.name} is in apparent prograde motion relative to ${starShortName}`
+                        }
+                        className={`rounded-lg border px-2.5 py-2 space-y-2 transition-colors ${
+                          isRetro
+                            ? 'border-rose-500/60 bg-rose-950/25'
+                            : isStationary
+                              ? 'border-amber-500/50 bg-amber-950/20'
+                              : 'border-slate-800/80 bg-[#060a14]'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2 text-xs">
@@ -732,9 +952,9 @@ export const TelemetryCard: React.FC<TelemetryCardProps> = ({
                             />
                             <span>
                               {isRetro
-                                ? 'Retrograde Motion'
+                                ? 'Apparent Retrograde'
                                 : isStationary
-                                  ? 'Stationary Turnaround'
+                                  ? 'Stationary Point'
                                   : 'Apparent Sky Motion'}
                             </span>
                           </span>
@@ -747,19 +967,172 @@ export const TelemetryCard: React.FC<TelemetryCardProps> = ({
                                   : 'text-emerald-300'
                             }`}
                           >
-                            {formattedRate}{' '}
+                            {retroMetrics.formattedRate}{' '}
                             <span className="text-[10px] font-normal text-slate-400">
                               vs {am.observerName}
                             </span>
                           </span>
                         </div>
-                        {(isRetro || isStationary) && (
-                          <p className="text-[10px] text-slate-300 leading-snug">
-                            {isRetro
-                              ? `Exhibiting apparent westward retrograde drift against the background zodiac stars as viewed from ${am.observerName}.`
-                              : `Near zero apparent ecliptic drift — reversing between prograde and retrograde motion as viewed from ${am.observerName}.`}
-                          </p>
-                        )}
+
+                        {/* Star-Relative Apparent Ecliptic Drift & Retrograde Loop Gauge */}
+                        <div className="rounded border border-slate-800/90 bg-[#060a14] px-2 py-1.5">
+                          <svg
+                            viewBox="0 0 264 48"
+                            className="w-full h-[48px] block"
+                            role="img"
+                            aria-label={`Apparent ecliptic drift gauge relative to ${starShortName}: ${retroMetrics.directionLabel} at ${retroMetrics.formattedRate}`}
+                          >
+                            {/* Top labels: Westward Retrograde | Host Star Ref | Eastward Prograde */}
+                            <text
+                              x="12"
+                              y="10"
+                              fontSize="8.5"
+                              fontFamily="JetBrains Mono, ui-monospace, monospace"
+                              fontWeight={isRetro ? '700' : '500'}
+                              fill={isRetro ? '#fda4af' : '#64748b'}
+                            >
+                              ← W RETROGRADE
+                            </text>
+                            <text
+                              x="132"
+                              y="10"
+                              textAnchor="middle"
+                              fontSize="8"
+                              fontFamily="JetBrains Mono, ui-monospace, monospace"
+                              fill="#fbbf24"
+                              opacity="0.9"
+                            >
+                              ★ {starShortName}
+                            </text>
+                            <text
+                              x="252"
+                              y="10"
+                              textAnchor="end"
+                              fontSize="8.5"
+                              fontFamily="JetBrains Mono, ui-monospace, monospace"
+                              fontWeight={!isRetro && !isStationary ? '600' : '500'}
+                              fill={!isRetro && !isStationary ? '#6ee7b7' : '#64748b'}
+                            >
+                              PROGRADE E →
+                            </text>
+
+                            {/* Split background track: left = retrograde zone, right = prograde zone */}
+                            <rect
+                              x={trackLeft}
+                              y="20"
+                              width={trackWidth / 2}
+                              height="8"
+                              rx="3"
+                              fill={isRetro ? '#4c0519' : '#1e293b'}
+                              opacity={isRetro ? '0.95' : '0.55'}
+                            />
+                            <rect
+                              x={centerX}
+                              y="20"
+                              width={trackWidth / 2}
+                              height="8"
+                              rx="3"
+                              fill={!isRetro && !isStationary ? '#064e3b' : '#1e293b'}
+                              opacity={!isRetro && !isStationary ? '0.7' : '0.55'}
+                            />
+
+                            {/* Active drift magnitude bar from stationary zero-point to live marker */}
+                            <rect
+                              x={fillX}
+                              y="21"
+                              width={fillW}
+                              height="6"
+                              rx="2"
+                              fill={accentColor}
+                              opacity={isRetro ? '0.92' : '0.78'}
+                            />
+
+                            {/* Center stationary turnaround reference tick */}
+                            <line
+                              x1={centerX}
+                              y1="15"
+                              x2={centerX}
+                              y2="33"
+                              stroke={isStationary ? '#fbbf24' : '#64748b'}
+                              strokeWidth={isStationary ? '1.8' : '1.2'}
+                              strokeDasharray={isStationary ? undefined : '2 1.5'}
+                            />
+
+                            {/* Retrograde S-loop schematic cue tucked cleanly at bottom-left when active */}
+                            {isRetro && (
+                              <path
+                                d="M 12 42 C 21 42, 27 38, 23 37 C 19 36, 16 39, 21 42 C 26 45, 34 42, 44 42"
+                                fill="none"
+                                stroke="#fb7185"
+                                strokeWidth="1.25"
+                                strokeLinecap="round"
+                                opacity="0.9"
+                              />
+                            )}
+
+                            {/* Live planet marker on ecliptic drift scale */}
+                            <circle
+                              cx={markerX}
+                              cy="24"
+                              r="5.5"
+                              fill="#060a14"
+                              stroke={accentColor}
+                              strokeWidth="2"
+                            />
+                            <circle
+                              cx={markerX}
+                              cy="24"
+                              r="2.4"
+                              fill={activeBody.swatchColor}
+                            />
+
+                            {/* Directional chevron next to marker */}
+                            {isRetro && markerX > 26 && (
+                              <path
+                                d={`M ${markerX - 9} 21 L ${markerX - 13} 24 L ${markerX - 9} 27`}
+                                fill="none"
+                                stroke={accentLight}
+                                strokeWidth="1.5"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                              />
+                            )}
+                            {!isRetro && !isStationary && markerX < 238 && (
+                              <path
+                                d={`M ${markerX + 9} 21 L ${markerX + 13} 24 L ${markerX + 9} 27`}
+                                fill="none"
+                                stroke={accentLight}
+                                strokeWidth="1.5"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                              />
+                            )}
+
+                            {/* Bottom axis caption */}
+                            <text
+                              x={isRetro ? '148' : '132'}
+                              y="44"
+                              textAnchor="middle"
+                              fontSize="8"
+                              fontFamily="JetBrains Mono, ui-monospace, monospace"
+                              fill={isRetro ? '#fda4af' : isStationary ? '#fde68a' : '#94a3b8'}
+                            >
+                              {isRetro
+                                ? `REVERSAL LOOP · ${retroMetrics.directionLabel}`
+                                : isStationary
+                                  ? '0°/d TURNAROUND · APPARENT PAUSE'
+                                  : `DIRECT MOTION · ${retroMetrics.directionLabel}`}
+                            </text>
+                          </svg>
+                        </div>
+
+                        <p className="text-[10px] text-slate-300 leading-snug">
+                          {isRetro
+                            ? `Apparent westward reversal relative to ${starShortName} and background stars as ${am.observerName} overtakes ${activeBody.name} in orbit.`
+                            : isStationary
+                              ? `Near zero ecliptic drift relative to ${starShortName} — transitioning between prograde and retrograde motion from ${am.observerName}.`
+                              : `Advancing eastward in prograde sky motion relative to ${starShortName} as viewed from ${am.observerName}.`}
+                        </p>
                       </div>
                     );
                   })()}
@@ -780,6 +1153,66 @@ export const TelemetryCard: React.FC<TelemetryCardProps> = ({
                     </span>
                   </span>
                 </div>
+
+                {lightTravelDelay &&
+                  (() => {
+                    const ld = live?.lightDelay;
+                    const lightTimeSec = ld
+                      ? ld.lightTimeSec
+                      : computeLightTimeSeconds(currentDistanceAU);
+                    const physicalLagKm = ld
+                      ? ld.physicalLagKm
+                      : currentVelocityKmS * lightTimeSec;
+                    const physicalLagArcsec = ld ? ld.physicalLagArcsec : 0;
+                    const apparentLagDeg = ld ? ld.apparentLagDeg : 0;
+                    return (
+                      <div className="rounded-lg border border-amber-500/40 bg-amber-950/20 px-2.5 py-2 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-medium text-amber-200">
+                            Light-Travel Delay
+                          </span>
+                          {onChangeLightDelayScale && (
+                            <div className="flex items-center gap-0.5 p-0.5 rounded border border-amber-500/30 bg-[#060a14]">
+                              <button
+                                type="button"
+                                onClick={() => onChangeLightDelayScale('visual')}
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-mono-tabular cursor-pointer transition-colors ${
+                                  lightDelayScale === 'visual'
+                                    ? 'bg-amber-500/25 text-amber-200'
+                                    : 'text-slate-400 hover:text-slate-200'
+                                }`}
+                              >
+                                c/1500
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onChangeLightDelayScale('exact')}
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-mono-tabular cursor-pointer transition-colors ${
+                                  lightDelayScale === 'exact'
+                                    ? 'bg-amber-500/25 text-amber-200'
+                                    : 'text-slate-400 hover:text-slate-200'
+                                }`}
+                              >
+                                1c Exact
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="font-mono-tabular text-base font-semibold text-amber-300">
+                            −{formatLightTimeDetailed(lightTimeSec)}
+                          </span>
+                          <span className="font-mono-tabular text-[10px] text-slate-300">
+                            Δν {apparentLagDeg >= 0.05 ? `${apparentLagDeg.toFixed(2)}°` : `${(apparentLagDeg * 3600).toFixed(1)}″`}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-[10px] font-mono-tabular text-slate-400">
+                          <span>1c motion: {Math.round(physicalLagKm).toLocaleString('en-US')} km</span>
+                          <span>{physicalLagArcsec.toFixed(1)}″ true lag</span>
+                        </div>
+                      </div>
+                    );
+                  })()}
               </div>
             </div>
           )}
@@ -801,6 +1234,11 @@ export const TelemetryCard: React.FC<TelemetryCardProps> = ({
                 </div>
               </div>
             </div>
+          )}
+
+          {/* Authentic Spacecraft Audio Recording (shown ONLY for bodies with verified real recordings) */}
+          {realAudioRecording && !realAudioRecording.moonId && (
+            <RealSpaceAudioPlayer recording={realAudioRecording} />
           )}
 
           {/* Orbital Elements & Physical Parameters */}

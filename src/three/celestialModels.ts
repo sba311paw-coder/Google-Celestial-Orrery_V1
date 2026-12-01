@@ -7,6 +7,10 @@ import {
   RingSpec,
   StarSystemData,
 } from '../data/systems';
+import {
+  computeSpectralStarGlowPalette,
+  StarGlowPalette,
+} from '../data/starGlow';
 import { ProceduralTextureLibrary, SurfaceColorMode } from './proceduralTextures';
 import { resolveSpectralClassification } from './spectralClassHalo';
 import {
@@ -203,8 +207,12 @@ export interface BuiltStar {
   photosphere: THREE.Mesh;
   photosphereMaterial: THREE.ShaderMaterial;
   chromosphere: THREE.Mesh;
+  chromosphereMaterial: THREE.ShaderMaterial;
   coronaSprite: THREE.Sprite;
+  outerHaloSprite: THREE.Sprite;
   prominenceGroup: THREE.Group;
+  prominenceMaterial: THREE.MeshBasicMaterial;
+  glowPalette: StarGlowPalette;
   focusRing: THREE.Mesh;
   rayProxy: THREE.Mesh;
 }
@@ -261,16 +269,24 @@ export function buildStarGroup(
   root.name = `star-${starData.id}`;
 
   const palette = getStarPalette(starData);
+  const glowPalette = computeSpectralStarGlowPalette(
+    starData.spectralOrClass,
+    starData.meanTempK
+  );
+  const innerGlowColor = new THREE.Color(glowPalette.innerGlowHex);
+  const outerGlowColor = new THREE.Color(glowPalette.outerGlowHex);
   const R = starData.visualRadius;
 
-  // 1. Animated Photosphere ShaderMaterial (boiling convection cells + limb darkening)
+  // 1. Animated Photosphere ShaderMaterial (boiling convection cells + limb darkening + spectral limb glow)
   const photosphereMaterial = new THREE.ShaderMaterial({
     uniforms: {
       uTime: { value: 0 },
       uRadiance: { value: 1.28 },
+      uLimbGlow: { value: 0.58 },
       uCoreColor: { value: palette.core },
       uMidColor: { value: palette.mid },
       uEdgeColor: { value: palette.edge },
+      uGlowColor: { value: innerGlowColor.clone() },
     },
     vertexShader: `
       varying vec3 vNormal;
@@ -287,9 +303,11 @@ export function buildStarGroup(
     fragmentShader: `
       uniform float uTime;
       uniform float uRadiance;
+      uniform float uLimbGlow;
       uniform vec3 uCoreColor;
       uniform vec3 uMidColor;
       uniform vec3 uEdgeColor;
+      uniform vec3 uGlowColor;
       varying vec3 vNormal;
       varying vec3 vWorldPos;
       varying vec3 vLocalPos;
@@ -344,6 +362,8 @@ export function buildStarGroup(
         col += uCoreColor * faculae * 0.36;
         col *= mix(1.0, 0.22, spotMask);
         col *= (0.86 + 0.50 * limb) * uRadiance;
+        float spectralRim = pow(1.0 - ndotv, 2.15);
+        col += uGlowColor * spectralRim * uLimbGlow;
 
         gl_FragColor = vec4(col, 1.0);
       }
@@ -356,10 +376,12 @@ export function buildStarGroup(
   );
   root.add(photosphere);
 
-  // 2. Chromosphere Fresnel rim shell
+  // 2. Chromosphere Fresnel rim shell tinted by spectral-class glow color
   const chromoMat = new THREE.ShaderMaterial({
     uniforms: {
-      uColor: { value: palette.corona },
+      uColor: { value: innerGlowColor.clone() },
+      uOuterColor: { value: outerGlowColor.clone() },
+      uIntensity: { value: 1.18 },
     },
     vertexShader: `
       varying vec3 vNormal;
@@ -373,12 +395,16 @@ export function buildStarGroup(
     `,
     fragmentShader: `
       uniform vec3 uColor;
+      uniform vec3 uOuterColor;
+      uniform float uIntensity;
       varying vec3 vNormal;
       varying vec3 vViewDir;
       void main() {
         float rim = 1.0 - max(0.0, dot(vNormal, vViewDir));
-        float intensity = pow(rim, 2.2) * 1.15;
-        gl_FragColor = vec4(uColor * intensity, intensity);
+        float falloff = pow(rim, 2.05);
+        float intensity = falloff * uIntensity;
+        vec3 col = mix(uColor, uOuterColor, smoothstep(0.35, 0.95, rim));
+        gl_FragColor = vec4(col * intensity, clamp(intensity, 0.0, 1.0));
       }
     `,
     transparent: true,
@@ -386,28 +412,41 @@ export function buildStarGroup(
     blending: THREE.AdditiveBlending,
   });
   const chromosphere = new THREE.Mesh(
-    new THREE.SphereGeometry(R * 1.09, 36, 36),
+    new THREE.SphereGeometry(R * 1.11, 36, 36),
     chromoMat
   );
   root.add(chromosphere);
 
-  // 3. Soft Volumetric Corona Sprite
+  // 3a. Inner Soft Volumetric Corona Sprite (spectral inner glow)
   const spriteMat = new THREE.SpriteMaterial({
     map: textures.getGlowTexture(),
-    color: palette.corona,
+    color: innerGlowColor.clone(),
     transparent: true,
     opacity: 0.62,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
   });
   const coronaSprite = new THREE.Sprite(spriteMat);
-  coronaSprite.scale.set(R * 4.8, R * 4.8, 1);
+  coronaSprite.scale.set(R * 4.4, R * 4.4, 1);
   root.add(coronaSprite);
+
+  // 3b. Wide Outer Spectral Halo Sprite (deep spectral hue aura: ember-red for M-dwarfs, blue-white for O-type)
+  const outerHaloMat = new THREE.SpriteMaterial({
+    map: textures.getGlowTexture(),
+    color: outerGlowColor.clone(),
+    transparent: true,
+    opacity: 0.42,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const outerHaloSprite = new THREE.Sprite(outerHaloMat);
+  outerHaloSprite.scale.set(R * 7.8, R * 7.8, 1);
+  root.add(outerHaloSprite);
 
   // 4-6. Three Magnetic Solar Prominence Loops (TubeGeometry)
   const prominenceGroup = new THREE.Group();
   const promMat = new THREE.MeshBasicMaterial({
-    color: palette.mid.clone().multiplyScalar(1.35),
+    color: innerGlowColor.clone().multiplyScalar(1.28),
     transparent: true,
     opacity: 0.62,
     blending: THREE.AdditiveBlending,
@@ -466,8 +505,12 @@ export function buildStarGroup(
     photosphere,
     photosphereMaterial,
     chromosphere,
+    chromosphereMaterial: chromoMat,
     coronaSprite,
+    outerHaloSprite,
     prominenceGroup,
+    prominenceMaterial: promMat,
+    glowPalette,
     focusRing,
     rayProxy,
   };

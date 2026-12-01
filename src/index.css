@@ -119,11 +119,12 @@ input[type='date'].orrery-date-input::-webkit-calendar-picker-indicator:hover {
 .orrery-ticker-track {
   display: flex;
   width: max-content;
-  animation: orrery-ticker-scroll 48s linear infinite;
+  animation: orrery-ticker-scroll 140s linear infinite;
 }
 
 .orrery-ticker-wrap:hover .orrery-ticker-track,
-.orrery-ticker-wrap:focus-within .orrery-ticker-track {
+.orrery-ticker-wrap:focus-within .orrery-ticker-track,
+.orrery-ticker-track.orrery-ticker-paused {
   animation-play-state: paused;
 }
 

@@ -21,6 +21,7 @@ import {
   StarClusterShellFilter,
   StarClusterSpectralFilter,
 } from '../data/starClusterCatalog';
+import { StarClusterBubbleChart } from './StarClusterBubbleChart';
 
 interface StarClusterPanelProps {
   originSystemName: string;
@@ -83,7 +84,7 @@ export const StarClusterPanel: React.FC<StarClusterPanelProps> = ({
   return (
     <aside
       aria-label="Star Cluster View Navigator"
-      className="pointer-events-auto w-[318px] sm:w-[356px] max-h-[calc(100vh-250px)] flex flex-col rounded-xl border border-indigo-400/45 bg-[#0a0f1c]/95 text-slate-100 shadow-2xl overflow-hidden"
+      className="pointer-events-auto w-[min(318px,calc(100vw-1.5rem))] sm:w-[356px] max-h-[45dvh] lg:max-h-[calc(100vh-250px)] flex flex-col rounded-xl border border-indigo-400/45 bg-[#0a0f1c]/95 text-slate-100 shadow-2xl overflow-hidden"
     >
       {/* Panel Header */}
       <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-800/90 shrink-0">
@@ -251,6 +252,20 @@ export const StarClusterPanel: React.FC<StarClusterPanelProps> = ({
               })}
             </div>
           </div>
+
+          {/* D3 Spectral Class & Luminosity Bubble Chart */}
+          <StarClusterBubbleChart
+            originSystemName={originSystemName}
+            allNodes={allNodes}
+            filteredNodes={filteredNodes}
+            selectedStarId={selectedStarId}
+            activeSpectralFilter={filters.spectral}
+            onChangeSpectralFilter={(nextSpectral) =>
+              onChangeFilters({ ...filters, spectral: nextSpectral })
+            }
+            onSelectStar={onSelectStar}
+            onAimAtStar={onAimAtStar}
+          />
 
           {/* Locked Target Bearing Readout */}
           {selectedNode && (

@@ -4,8 +4,11 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  History,
+  Orbit,
   Radar,
   RotateCcw,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -18,15 +21,24 @@ import {
   HabitabilityProfile,
   StarClassFilter,
 } from '../data/habitability';
+import {
+  formatRelativeVisitTime,
+  MAX_RECENT_SEARCHES,
+  RecentSearchEntry,
+} from '../data/recentSearches';
 
 interface DiscoveryPanelProps {
   catalog: DiscoveryCatalog;
   filters: DiscoveryFilters;
   activeSystemId: string;
   focusedBodyId: string | null;
+  recentSearches: RecentSearchEntry[];
   onChangeFilters: (next: DiscoveryFilters) => void;
   onSelectSystem: (systemId: string) => void;
   onSelectCandidate: (systemId: string, bodyId: string) => void;
+  onSelectRecentSearch: (entry: RecentSearchEntry) => void;
+  onRemoveRecentSearch: (entryId: string) => void;
+  onClearRecentSearches: () => void;
   onClose: () => void;
 }
 
@@ -73,12 +85,17 @@ export const DiscoveryPanel: React.FC<DiscoveryPanelProps> = ({
   filters,
   activeSystemId,
   focusedBodyId,
+  recentSearches,
   onChangeFilters,
   onSelectSystem,
   onSelectCandidate,
+  onSelectRecentSearch,
+  onRemoveRecentSearch,
+  onClearRecentSearches,
   onClose,
 }) => {
   const [collapsed, setCollapsed] = useState(false);
+  const [recentSidebarOpen, setRecentSidebarOpen] = useState(true);
 
   const highlightedSystemCount = catalog.systemSummaries.filter((s) => s.matchingCount > 0).length;
   const activeCandidateIdx = catalog.candidates.findIndex(
@@ -106,7 +123,11 @@ export const DiscoveryPanel: React.FC<DiscoveryPanelProps> = ({
   return (
     <aside
       aria-label="Habitable Zone Discovery Mode"
-      className="pointer-events-auto w-[316px] sm:w-[348px] max-h-[calc(100vh-250px)] flex flex-col rounded-xl border border-emerald-500/40 bg-[#0a0f1c]/95 text-slate-100 shadow-2xl overflow-hidden"
+      className={`pointer-events-auto max-h-[48dvh] lg:max-h-[calc(100vh-250px)] flex flex-col rounded-xl border border-emerald-500/40 bg-[#0a0f1c]/95 text-slate-100 shadow-2xl overflow-hidden transition-[width] duration-150 ${
+        !collapsed && recentSidebarOpen
+          ? 'w-[min(332px,calc(100vw-1.5rem))] sm:w-[524px]'
+          : 'w-[min(316px,calc(100vw-1.5rem))] sm:w-[348px]'
+      }`}
     >
       {/* Panel Header */}
       <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-800/90 shrink-0">
@@ -129,6 +150,29 @@ export const DiscoveryPanel: React.FC<DiscoveryPanelProps> = ({
         </div>
 
         <div className="flex items-center gap-0.5 shrink-0">
+          {!collapsed && (
+            <button
+              type="button"
+              aria-pressed={recentSidebarOpen}
+              onClick={() => setRecentSidebarOpen((open) => !open)}
+              title={
+                recentSidebarOpen
+                  ? 'Hide recent searches sidebar'
+                  : 'Show recent searches sidebar'
+              }
+              className={`inline-flex items-center gap-1 px-2 py-1 mr-0.5 rounded border text-[11px] font-medium transition-colors cursor-pointer ${
+                recentSidebarOpen
+                  ? 'border-cyan-400/50 bg-cyan-500/15 text-cyan-200'
+                  : 'border-slate-800 bg-slate-900/70 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+              }`}
+            >
+              <History className="w-3 h-3 shrink-0" aria-hidden="true" />
+              <span>Recent</span>
+              <span className="font-mono-tabular text-[10px] text-cyan-300/90">
+                {recentSearches.length}
+              </span>
+            </button>
+          )}
           {!isDefaultFilters && (
             <button
               type="button"
@@ -161,7 +205,130 @@ export const DiscoveryPanel: React.FC<DiscoveryPanelProps> = ({
       </div>
 
       {!collapsed && (
-        <div className="flex flex-col min-h-0 flex-1 overflow-y-auto orrery-scroll">
+        <div className="flex flex-col sm:flex-row min-h-0 flex-1 overflow-hidden">
+          {/* Recent Searches Sidebar */}
+          {recentSidebarOpen && (
+            <section
+              aria-label="Recent searches"
+              className="sm:w-[178px] shrink-0 border-b sm:border-b-0 sm:border-r border-slate-800/90 bg-[#070b14] flex flex-col min-h-0 max-h-[156px] sm:max-h-none"
+            >
+              <div className="flex items-center justify-between gap-1.5 px-3 py-2 border-b border-slate-800/80 shrink-0">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <History className="w-3.5 h-3.5 text-cyan-400 shrink-0" aria-hidden="true" />
+                  <span className="text-[11px] font-semibold text-slate-200 truncate">
+                    Recent
+                  </span>
+                  <span className="font-mono-tabular text-[10px] text-slate-500 shrink-0">
+                    {recentSearches.length}/{MAX_RECENT_SEARCHES}
+                  </span>
+                </div>
+                {recentSearches.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={onClearRecentSearches}
+                    title="Clear recent history"
+                    aria-label="Clear recent history"
+                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] text-slate-400 hover:text-rose-300 hover:bg-slate-800/70 transition-colors cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="w-2.5 h-2.5" aria-hidden="true" />
+                    <span>Clear</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="p-2 space-y-1.5 overflow-y-auto orrery-scroll flex-1">
+                {recentSearches.length === 0 ? (
+                  <div className="px-2 py-4 text-center space-y-1.5 rounded-lg border border-dashed border-slate-800/90 bg-[#0a0f1c]/50">
+                    <Orbit
+                      className="w-4 h-4 text-slate-500 mx-auto"
+                      aria-hidden="true"
+                    />
+                    <p className="text-[10px] text-slate-400 leading-relaxed">
+                      Focus any exoplanet or star system to quickly revisit your last{' '}
+                      {MAX_RECENT_SEARCHES} targets here.
+                    </p>
+                  </div>
+                ) : (
+                  <nav aria-label="Last 5 focused exoplanets and systems" className="space-y-1">
+                    {recentSearches.map((entry) => {
+                      const isActive =
+                        entry.kind === 'planet'
+                          ? entry.systemId === activeSystemId &&
+                            entry.bodyId === focusedBodyId
+                          : entry.systemId === activeSystemId && focusedBodyId === null;
+                      return (
+                        <div
+                          key={entry.id}
+                          className={`group relative rounded-lg border transition-colors ${
+                            isActive
+                              ? 'border-cyan-400/55 bg-cyan-500/12'
+                              : 'border-slate-800/80 bg-[#0a0f1c]/80 hover:border-slate-700 hover:bg-slate-900/90'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => onSelectRecentSearch(entry)}
+                            title={
+                              entry.kind === 'planet'
+                                ? `Revisit ${entry.label} in ${entry.systemShortLabel}`
+                                : `Revisit ${entry.label} system overview`
+                            }
+                            className="w-full text-left px-2 py-1.5 pr-6 cursor-pointer"
+                          >
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span
+                                className="w-2 h-2 rounded-full shrink-0"
+                                style={{ backgroundColor: entry.swatchColor }}
+                              />
+                              <span className="text-[11px] font-semibold text-slate-100 truncate">
+                                {entry.label}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-1 mt-1 text-[9.5px] font-mono-tabular">
+                              <span
+                                className={`truncate ${
+                                  entry.kind === 'system'
+                                    ? 'text-cyan-300 font-medium'
+                                    : 'text-emerald-300'
+                                }`}
+                              >
+                                {entry.kind === 'system'
+                                  ? 'SYSTEM'
+                                  : typeof entry.esi === 'number'
+                                    ? `ESI ${entry.esi.toFixed(2)}`
+                                    : 'PLANET'}
+                              </span>
+                              <span className="text-slate-500 shrink-0">
+                                {formatRelativeVisitTime(entry.visitedAt)}
+                              </span>
+                            </div>
+                            <div className="text-[10px] text-slate-400 truncate mt-0.5">
+                              {entry.subtitle}
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onRemoveRecentSearch(entry.id);
+                            }}
+                            title={`Remove ${entry.label} from recent history`}
+                            aria-label={`Remove ${entry.label} from recent history`}
+                            className="absolute top-1.5 right-1 p-0.5 rounded text-slate-500 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 hover:text-rose-300 hover:bg-slate-800/80 transition-opacity cursor-pointer"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </nav>
+                )}
+              </div>
+            </section>
+          )}
+
+          {/* Main Discovery Controls & Candidate List Column */}
+          <div className="flex flex-col min-h-0 flex-1 overflow-y-auto orrery-scroll">
           {/* Candidate Filter Controls */}
           <div className="p-3.5 space-y-3 border-b border-slate-800/80 shrink-0">
             {/* Habitability Preset Tabs */}
@@ -421,6 +588,7 @@ export const DiscoveryPanel: React.FC<DiscoveryPanelProps> = ({
               </button>
             </div>
           )}
+          </div>
         </div>
       )}
     </aside>

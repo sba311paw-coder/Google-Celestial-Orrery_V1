@@ -1,3 +1,4 @@
+import * as d3 from 'd3';
 import { CelestialBodyData } from './systems';
 
 const AU_IN_KM = 149_597_870.7;
@@ -80,6 +81,24 @@ export function formatTransitDuration(hours: number): string {
   return `${hours.toFixed(1)} hr`;
 }
 
+export function formatTransitPeriodCompact(periodDays: number): string {
+  const abs = Math.abs(periodDays);
+  if (abs <= 0) return '—';
+  if (abs < 10) return `${abs.toFixed(2)} d`;
+  if (abs < 730) return `${abs.toFixed(1)} d`;
+  return `${(abs / 365.25).toFixed(2)} yr`;
+}
+
+export function formatTransitHourOffset(offsetHours: number): string {
+  if (Math.abs(offsetHours) < 0.05) return '0h';
+  const sign = offsetHours > 0 ? '+' : '−';
+  const abs = Math.abs(offsetHours);
+  if (abs < 1) {
+    return `${sign}${Math.round(abs * 60)}m`;
+  }
+  return `${sign}${abs >= 10 ? abs.toFixed(0) : abs.toFixed(1)}h`;
+}
+
 export function computeTheoreticalTransitCurve(
   planet: CelestialBodyData,
   star: CelestialBodyData,
@@ -125,3 +144,149 @@ export function computeTheoreticalTransitCurve(
     impactParam,
   };
 }
+
+export interface D3TransitPoint {
+  phaseNorm: number;
+  offsetHours: number;
+  flux: number;
+  x: number;
+  y: number;
+}
+
+export interface D3TransitLightCurveGeometry {
+  curve: TransitLightCurveData;
+  width: number;
+  height: number;
+  margin: { top: number; right: number; bottom: number; left: number };
+  halfWindowHours: number;
+  ingressX: number;
+  midX: number;
+  egressX: number;
+  baselineY: number;
+  dipFloorY: number;
+  linePath: string;
+  dipAreaPath: string;
+  points: D3TransitPoint[];
+  xTicks: Array<{ offsetHours: number; x: number; label: string }>;
+  orbitalPeriodDays: number;
+  dutyCyclePercent: number;
+  invertXToHours: (svgX: number) => number;
+  fluxToY: (flux: number) => number;
+  hoursToX: (offsetHours: number) => number;
+}
+
+/**
+ * Builds D3 linear scales, SVG line/area paths, and physical time-axis ticks
+ * for a compact transit light-curve visualization driven by orbital period & transit duration.
+ */
+export function buildD3TransitLightCurveGeometry(
+  planet: CelestialBodyData,
+  star: CelestialBodyData,
+  width = 264,
+  height = 104,
+  numSamples = 81
+): D3TransitLightCurveGeometry {
+  const curve = computeTheoreticalTransitCurve(planet, star, numSamples);
+  const margin = { top: 10, right: 10, bottom: 20, left: 36 };
+  const innerLeft = margin.left;
+  const innerRight = width - margin.right;
+  const innerTop = margin.top;
+  const innerBottom = height - margin.bottom;
+
+  const safeDurationHr = Math.max(0.25, curve.durationHours);
+  const halfDurationHr = safeDurationHr / 2;
+  const phaseHalfWindow = 1.85;
+  const halfWindowHours = phaseHalfWindow * halfDurationHr;
+
+  const xScale = d3
+    .scaleLinear()
+    .domain([-halfWindowHours, halfWindowHours])
+    .range([innerLeft, innerRight])
+    .clamp(true);
+
+  const padBottom = curve.depthFraction * 0.24;
+  const padTop = curve.depthFraction * 0.14;
+  const yScale = d3
+    .scaleLinear()
+    .domain([curve.minFlux - padBottom, 1 + padTop])
+    .range([innerBottom, innerTop]);
+
+  const points: D3TransitPoint[] = curve.samples.map((s) => {
+    const offsetHours = s.phaseNorm * halfDurationHr;
+    return {
+      phaseNorm: s.phaseNorm,
+      offsetHours,
+      flux: s.flux,
+      x: xScale(offsetHours),
+      y: yScale(s.flux),
+    };
+  });
+
+  const baselineY = yScale(1);
+  const dipFloorY = yScale(curve.minFlux);
+
+  const lineGenerator = d3
+    .line<D3TransitPoint>()
+    .x((d) => d.x)
+    .y((d) => d.y)
+    .curve(d3.curveMonotoneX);
+
+  const areaGenerator = d3
+    .area<D3TransitPoint>()
+    .x((d) => d.x)
+    .y0(baselineY)
+    .y1((d) => d.y)
+    .curve(d3.curveMonotoneX);
+
+  const linePath = lineGenerator(points) ?? '';
+  const dipAreaPath = areaGenerator(points) ?? '';
+
+  const ingressX = xScale(-halfDurationHr);
+  const midX = xScale(0);
+  const egressX = xScale(halfDurationHr);
+
+  const xTicks = [
+    {
+      offsetHours: -halfDurationHr,
+      x: ingressX,
+      label: formatTransitHourOffset(-halfDurationHr),
+    },
+    {
+      offsetHours: 0,
+      x: midX,
+      label: '0h',
+    },
+    {
+      offsetHours: halfDurationHr,
+      x: egressX,
+      label: formatTransitHourOffset(halfDurationHr),
+    },
+  ];
+
+  const periodHours = Math.max(0.01, planet.orbitalPeriodDays * 24);
+  const dutyCyclePercent = Math.min(100, (curve.durationHours / periodHours) * 100);
+
+  return {
+    curve,
+    width,
+    height,
+    margin,
+    halfWindowHours,
+    ingressX,
+    midX,
+    egressX,
+    baselineY,
+    dipFloorY,
+    linePath,
+    dipAreaPath,
+    points,
+    xTicks,
+    orbitalPeriodDays: planet.orbitalPeriodDays,
+    dutyCyclePercent,
+    invertXToHours: (svgX: number) =>
+      clamp(xScale.invert(clamp(svgX, innerLeft, innerRight)), -halfWindowHours, halfWindowHours),
+    fluxToY: (flux: number) => yScale(flux),
+    hoursToX: (offsetHours: number) => xScale(offsetHours),
+  };
+}
+

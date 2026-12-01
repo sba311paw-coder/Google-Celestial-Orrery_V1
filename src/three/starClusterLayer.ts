@@ -8,6 +8,7 @@ import {
   mapDistanceLyToSceneRadius,
   StarClusterNode,
 } from '../data/starClusterCatalog';
+import { computeSpectralStarGlowPalette } from '../data/starGlow';
 
 export interface StarClusterFrameUpdate {
   elapsed: number;
@@ -18,6 +19,7 @@ export interface StarClusterFrameUpdate {
   showDropStems: boolean;
   showDistanceRings: boolean;
   opacity: number;
+  starGlowIntensity?: number;
 }
 
 export interface BuiltStarClusterLayer {
@@ -214,30 +216,34 @@ function buildDeepClusterField(): { points: THREE.Points; material: THREE.Shader
     uniforms: {
       uPixelRatio: { value: Math.min(typeof window !== 'undefined' ? window.devicePixelRatio : 1, 2) },
       uOpacity: { value: 0 },
+      uGlowIntensity: { value: 1.0 },
     },
     vertexShader: `
       attribute float aSize;
       attribute vec3 color;
       varying vec3 vColor;
       uniform float uPixelRatio;
+      uniform float uGlowIntensity;
       void main() {
         vColor = color;
         vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
-        gl_PointSize = clamp(aSize * uPixelRatio * (260.0 / max(80.0, -mvPosition.z)), 1.5, 9.0);
+        float glowSizeBoost = mix(0.75, 1.38, clamp(uGlowIntensity / 2.5, 0.0, 1.0));
+        gl_PointSize = clamp(aSize * glowSizeBoost * uPixelRatio * (260.0 / max(80.0, -mvPosition.z)), 1.5, 12.0);
         gl_Position = projectionMatrix * mvPosition;
       }
     `,
     fragmentShader: `
       varying vec3 vColor;
       uniform float uOpacity;
+      uniform float uGlowIntensity;
       void main() {
         vec2 uv = gl_PointCoord - vec2(0.5);
         float d = length(uv);
         if (d > 0.5) discard;
         float core = smoothstep(0.28, 0.0, d);
-        float halo = pow(clamp(1.0 - d * 2.0, 0.0, 1.0), 2.4) * 0.55;
+        float halo = pow(clamp(1.0 - d * 2.0, 0.0, 1.0), 2.4) * (0.55 * uGlowIntensity);
         float alpha = clamp(core + halo, 0.0, 1.0) * 0.65 * uOpacity;
-        gl_FragColor = vec4(vColor, alpha);
+        gl_FragColor = vec4(vColor * (0.85 + 0.35 * uGlowIntensity), alpha);
       }
     `,
     transparent: true,
@@ -274,6 +280,7 @@ export function buildStarClusterLayer(initialOriginSystemId: string): BuiltStarC
   const maxStars = 64;
   const starPositions = new Float32Array(maxStars * 3);
   const starColors = new Float32Array(maxStars * 3);
+  const starGlowColors = new Float32Array(maxStars * 3);
   const starSizes = new Float32Array(maxStars);
   const starEmphases = new Float32Array(maxStars); // 0 = dimmed, 1 = normal, 1.5 = simulated system, 2.2 = selected target
   const starVis = new Float32Array(maxStars);
@@ -281,12 +288,14 @@ export function buildStarClusterLayer(initialOriginSystemId: string): BuiltStarC
   const catalogGeo = new THREE.BufferGeometry();
   const posAttr = new THREE.BufferAttribute(starPositions, 3);
   const colAttr = new THREE.BufferAttribute(starColors, 3);
+  const glowColAttr = new THREE.BufferAttribute(starGlowColors, 3);
   const sizeAttr = new THREE.BufferAttribute(starSizes, 1);
   const emphAttr = new THREE.BufferAttribute(starEmphases, 1);
   const visAttr = new THREE.BufferAttribute(starVis, 1);
 
   catalogGeo.setAttribute('position', posAttr);
   catalogGeo.setAttribute('color', colAttr);
+  catalogGeo.setAttribute('aGlowColor', glowColAttr);
   catalogGeo.setAttribute('aSize', sizeAttr);
   catalogGeo.setAttribute('aEmphasis', emphAttr);
   catalogGeo.setAttribute('aVisible', visAttr);
@@ -296,33 +305,41 @@ export function buildStarClusterLayer(initialOriginSystemId: string): BuiltStarC
       uPixelRatio: { value: Math.min(typeof window !== 'undefined' ? window.devicePixelRatio : 1, 2) },
       uTime: { value: 0 },
       uOpacity: { value: 0 },
+      uGlowIntensity: { value: 1.0 },
     },
     vertexShader: `
       attribute float aSize;
       attribute float aEmphasis;
       attribute float aVisible;
       attribute vec3 color;
+      attribute vec3 aGlowColor;
       varying vec3 vColor;
+      varying vec3 vGlowColor;
       varying float vEmphasis;
       varying float vVisible;
       uniform float uPixelRatio;
       uniform float uTime;
+      uniform float uGlowIntensity;
       void main() {
         vColor = color;
+        vGlowColor = aGlowColor;
         vEmphasis = aEmphasis;
         vVisible = aVisible;
         vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
         float pulse = aEmphasis > 1.8 ? (1.0 + 0.12 * sin(uTime * 3.4)) : 1.0;
+        float glowScale = mix(0.76, 1.55, clamp(uGlowIntensity / 2.5, 0.0, 1.0));
         float distScale = 270.0 / max(75.0, -mvPosition.z);
-        gl_PointSize = clamp(aSize * uPixelRatio * distScale * pulse, 4.0, 44.0) * step(0.05, aVisible);
+        gl_PointSize = clamp(aSize * glowScale * uPixelRatio * distScale * pulse, 4.0, 58.0) * step(0.05, aVisible);
         gl_Position = projectionMatrix * mvPosition;
       }
     `,
     fragmentShader: `
       varying vec3 vColor;
+      varying vec3 vGlowColor;
       varying float vEmphasis;
       varying float vVisible;
       uniform float uOpacity;
+      uniform float uGlowIntensity;
       void main() {
         if (vVisible < 0.05) discard;
         vec2 uv = gl_PointCoord - vec2(0.5);
@@ -330,11 +347,11 @@ export function buildStarClusterLayer(initialOriginSystemId: string): BuiltStarC
         if (d > 0.5) discard;
 
         float core = smoothstep(0.18, 0.0, d);
-        float innerGlow = pow(clamp(1.0 - d * 2.2, 0.0, 1.0), 2.1) * 0.85;
-        float outerHalo = pow(clamp(1.0 - d * 2.0, 0.0, 1.0), 3.6) * 0.45;
+        float innerGlow = pow(clamp(1.0 - d * 2.15, 0.0, 1.0), 2.0) * (0.85 * uGlowIntensity);
+        float outerHalo = pow(clamp(1.0 - d * 2.0, 0.0, 1.0), 3.3) * (0.58 * uGlowIntensity);
 
         // Subtle optical diffraction cross-spikes for bright, linked, or targeted catalog stars
-        float spikeStrength = clamp((vEmphasis - 0.8) * 0.45, 0.0, 0.72);
+        float spikeStrength = clamp((vEmphasis - 0.8) * 0.45, 0.0, 0.72) * clamp(uGlowIntensity, 0.1, 1.8);
         float spikeX = exp(-abs(uv.y) * 28.0) * smoothstep(0.48, 0.04, abs(uv.x));
         float spikeY = exp(-abs(uv.x) * 28.0) * smoothstep(0.48, 0.04, abs(uv.y));
         float spikes = (spikeX + spikeY) * spikeStrength;
@@ -346,9 +363,10 @@ export function buildStarClusterLayer(initialOriginSystemId: string): BuiltStarC
           ring = smoothstep(0.045, 0.01, abs(d - ringR)) * (vEmphasis > 1.8 ? 0.85 : 0.5);
         }
 
-        vec3 tint = mix(vColor, vec3(0.45, 0.88, 1.0), clamp(ring * 0.65, 0.0, 0.65));
+        vec3 spectralGlowCol = mix(vColor, vGlowColor, clamp(smoothstep(0.08, 0.42, d), 0.0, 1.0));
+        vec3 tint = mix(spectralGlowCol, vec3(0.45, 0.88, 1.0), clamp(ring * 0.65, 0.0, 0.65));
         float alpha = clamp(core + innerGlow + outerHalo + spikes + ring, 0.0, 1.0) * vVisible * uOpacity;
-        gl_FragColor = vec4(tint * (0.95 + core * 0.85), alpha);
+        gl_FragColor = vec4(tint * (0.92 + core * 0.85 + innerGlow * 0.25), alpha);
       }
     `,
     transparent: true,
@@ -485,10 +503,16 @@ export function buildStarClusterLayer(initialOriginSystemId: string): BuiltStarC
       starPositions[i * 3 + 1] = n.sceneY;
       starPositions[i * 3 + 2] = n.sceneZ;
 
-      _colorScratch.set(n.colorHex);
+      const glowPalette = computeSpectralStarGlowPalette(n.star.spectralType, n.star.tempK);
+      _colorScratch.set(glowPalette.coreHex);
       starColors[i * 3] = _colorScratch.r;
       starColors[i * 3 + 1] = _colorScratch.g;
       starColors[i * 3 + 2] = _colorScratch.b;
+
+      _colorScratch.set(glowPalette.innerGlowHex);
+      starGlowColors[i * 3] = _colorScratch.r;
+      starGlowColors[i * 3 + 1] = _colorScratch.g;
+      starGlowColors[i * 3 + 2] = _colorScratch.b;
 
       // Apparent brightness + linked system priority determines base star point scale
       const magBoost = THREE.MathUtils.clamp(1.25 - (n.star.absMag - 2) * 0.04, 0.65, 1.45);
@@ -501,6 +525,7 @@ export function buildStarClusterLayer(initialOriginSystemId: string): BuiltStarC
     catalogGeo.setDrawRange(0, count);
     posAttr.needsUpdate = true;
     colAttr.needsUpdate = true;
+    glowColAttr.needsUpdate = true;
     sizeAttr.needsUpdate = true;
     emphAttr.needsUpdate = true;
     visAttr.needsUpdate = true;
@@ -642,6 +667,7 @@ export function buildStarClusterLayer(initialOriginSystemId: string): BuiltStarC
       showDropStems,
       showDistanceRings,
       opacity,
+      starGlowIntensity = 1.0,
     }) => {
       const clampedOpacity = THREE.MathUtils.clamp(opacity, 0, 1);
       root.visible = clampedOpacity > 0.005;
@@ -657,9 +683,12 @@ export function buildStarClusterLayer(initialOriginSystemId: string): BuiltStarC
         syncFilteredGeometry(visibleStarIds, selectedStarId);
       }
 
+      const glowGain = THREE.MathUtils.clamp(starGlowIntensity, 0.05, 2.5);
       catalogMat.uniforms.uTime.value = elapsed;
       catalogMat.uniforms.uOpacity.value = clampedOpacity;
+      catalogMat.uniforms.uGlowIntensity.value = glowGain;
       deepField.material.uniforms.uOpacity.value = clampedOpacity;
+      deepField.material.uniforms.uGlowIntensity.value = glowGain;
 
       distanceRingsGroup.visible = showDistanceRings;
       if (showDistanceRings) {

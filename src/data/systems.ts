@@ -1580,7 +1580,7 @@ const _physPosTargetNext = { x: 0, y: 0, z: 0 };
 const _physPosObsPrev = { x: 0, y: 0, z: 0 };
 const _physPosObsNext = { x: 0, y: 0, z: 0 };
 
-function evalPhysicalKeplerianPosAU(
+export function evalPhysicalKeplerianPosAU(
   body: CelestialBodyData,
   simDays: number,
   out: { x: number; y: number; z: number }

@@ -1,3 +1,4 @@
+import { LightDelayScaleMode } from '../data/lightTravelDelay';
 import { SurfaceColorMode } from '../three/proceduralTextures';
 
 export interface OrreryDisplaySettings {
@@ -9,6 +10,7 @@ export interface OrreryDisplaySettings {
   showEclipticGrid: boolean;
   showGravityWell: boolean;
   showLagrangePoints: boolean;
+  showSunEarthLagrange: boolean;
   showL4L5Labels: boolean;
   showLagrangeContours: boolean;
   showHillSphere: boolean;
@@ -16,15 +18,21 @@ export interface OrreryDisplaySettings {
   showHeliopause: boolean;
   parallaxView: boolean;
   sunIntensity: number;
+  starGlowIntensity: number;
   ambientLightEnabled: boolean;
   dynamicLighting: boolean;
   showVelocityVectors: boolean;
+  showTidalForces: boolean;
   showRings: boolean;
   showConstellations: boolean;
   showResonances: boolean;
+  showResonanceMap: boolean;
+  showCollisionProximity: boolean;
   showSpectralClasses: boolean;
   showRotation: boolean;
   starClusterView: boolean;
+  lightTravelDelay: boolean;
+  lightDelayScale: LightDelayScaleMode;
   surfaceColorMode: SurfaceColorMode;
 }
 
@@ -41,6 +49,7 @@ export const DEFAULT_DISPLAY_SETTINGS: OrreryDisplaySettings = {
   showEclipticGrid: false,
   showGravityWell: false,
   showLagrangePoints: false,
+  showSunEarthLagrange: false,
   showL4L5Labels: true,
   showLagrangeContours: false,
   showHillSphere: false,
@@ -48,14 +57,20 @@ export const DEFAULT_DISPLAY_SETTINGS: OrreryDisplaySettings = {
   showHeliopause: false,
   parallaxView: false,
   sunIntensity: 1.0,
+  starGlowIntensity: 1.0,
   ambientLightEnabled: true,
   dynamicLighting: true,
   showVelocityVectors: false,
+  showTidalForces: false,
   showRings: true,
   showConstellations: false,
   showResonances: true,
+  showResonanceMap: false,
+  showCollisionProximity: false,
   showSpectralClasses: false,
   showRotation: false,
   starClusterView: false,
+  lightTravelDelay: false,
+  lightDelayScale: 'visual',
   surfaceColorMode: 'true-color',
 };

@@ -201,3 +201,72 @@ export function classifyAxialOrientation(
     description: '',
   };
 }
+
+export interface RetrogradeVisualMetrics {
+  state: 'prograde' | 'stationary' | 'retrograde';
+  isRetrograde: boolean;
+  isStationary: boolean;
+  angularRateDegPerDay: number;
+  meanRateDegPerDay: number;
+  /** Signed normalized ecliptic drift in [-1 .. +1]: negative = retrograde (W), positive = prograde (E). */
+  normalizedDrift: number;
+  /** Horizontal gauge marker position in [6 .. 94] percent (50 = stationary zero-point). */
+  markerPercent: number;
+  /** Formatted angular drift rate with sign and °/d or ′/d unit. */
+  formattedRate: string;
+  /** Short sky-direction caption. */
+  directionLabel: string;
+}
+
+/**
+ * Computes visual gauge geometry and formatted labels for a planet's instantaneous
+ * apparent ecliptic motion relative to its host star and reference observer frame.
+ */
+export function computeRetrogradeVisualMetrics(
+  angularRateDegPerDay: number,
+  orbitalPeriodDays: number,
+  state: 'prograde' | 'stationary' | 'retrograde'
+): RetrogradeVisualMetrics {
+  const safeRate = Number.isFinite(angularRateDegPerDay) ? angularRateDegPerDay : 0;
+  const meanRateDegPerDay = 360 / Math.max(0.1, Math.abs(orbitalPeriodDays || 365.25));
+  const scale = Math.max(0.03, meanRateDegPerDay * 0.65);
+  let normalizedDrift = Math.tanh(safeRate / scale);
+
+  if (state === 'stationary') {
+    normalizedDrift = Math.max(-0.1, Math.min(0.1, normalizedDrift));
+  } else if (state === 'retrograde') {
+    normalizedDrift = Math.min(-0.16, normalizedDrift);
+  } else {
+    normalizedDrift = Math.max(0.16, normalizedDrift);
+  }
+
+  const markerPercent = Math.max(6, Math.min(94, 50 + normalizedDrift * 44));
+  const rateAbs = Math.abs(safeRate);
+  const rateSign = safeRate < 0 ? '−' : '+';
+  const formattedRate =
+    rateAbs >= 10
+      ? `${rateSign}${rateAbs.toFixed(1)}°/d`
+      : rateAbs >= 0.05
+        ? `${rateSign}${rateAbs.toFixed(2)}°/d`
+        : `${rateSign}${(rateAbs * 60).toFixed(2)}′/d`;
+
+  const directionLabel =
+    state === 'retrograde'
+      ? 'Westward (−λ)'
+      : state === 'stationary'
+        ? 'Stationary (0)'
+        : 'Eastward (+λ)';
+
+  return {
+    state,
+    isRetrograde: state === 'retrograde',
+    isStationary: state === 'stationary',
+    angularRateDegPerDay: safeRate,
+    meanRateDegPerDay,
+    normalizedDrift,
+    markerPercent,
+    formattedRate,
+    directionLabel,
+  };
+}
+

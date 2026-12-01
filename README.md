@@ -23,12 +23,14 @@ Whether you are inspecting the Earth–Moon eclipse geometry, exploring resonant
 ## Key Features
 
 - **5 Curated Star Systems**: Solar System (Sol), TRAPPIST-1, Kepler-186, 55 Cancri, and HD 189733.
-- **Keplerian Orbital Simulation**: Real-time elliptical orbits, inclination, axial tilt, sidereal spin, moons, logarithmic time-scale playback (`FWD`/`REV`), and UTC epoch date jumping.
+- **Keplerian Orbital Simulation**: Real-time elliptical orbits, inclination, axial tilt, sidereal spin, moons, logarithmic time-scale playback (`FWD`/`REV`), **Fast Travel** planet destination selector with smooth centered camera transitions, and UTC epoch date jumping.
 - **Discovery Mode (`/`)**: Highlights star systems with habitable-zone worlds, displays 3D candidate beacons and luminous habitable-zone boundaries, and filters candidates by Earth-like/All HZ/Optimistic presets, host star spectral class (`G`/`K`/`M`), and Earth Similarity Index (ESI).
-- **Star Cluster View (`\`)**: Renders a 3D navigational background layer of 50+ catalogued neighboring stars (Gaia DR3 / Hipparcos / Gliese astrometry) re-centered dynamically around the active star system, complete with light-year distance rings, vertical ecliptic drop-stems, interstellar neighborhood web, bearing sightlines, camera aiming, and one-click jumping into simulatable star systems.
+- **Star Cluster View (`\`)**: Renders a 3D navigational background layer of 50+ catalogued neighboring stars (Gaia DR3 / Hipparcos / Gliese astrometry) re-centered dynamically around the active star system, complete with light-year distance rings, vertical ecliptic drop-stems, interstellar neighborhood web, an interactive **D3 Spectral & Luminosity Bubble Chart** (switchable between H-R bubble plot and packed spectral class clusters), bearing sightlines, camera aiming, and one-click jumping into simulatable star systems.
 - **Scale Comparison Overlay (`=`)**: Floating D3-powered scientific overlay comparing any two planets side-by-side or concentrically with true-scale silhouettes (including axial tilt and ring systems), a switchable logarithmic/linear AU orbital distance ruler with host habitable zones and eccentricity ranges, curated Earth-vs-exoplanet presets, and direct 3D inspection links.
-- **Analytical 3D Overlays**: Habitable zone band, spacetime gravity wells, Hill sphere & Roche limit stability heatmaps, L1–L5 Lagrange points and stability contours, heliopause/termination shock, stellar parallax, orbital resonance beams, velocity vectors, zodiac constellations, spectral class halos, and day/night rotation cycles.
-- **Live Telemetry & Reference Tools**: Live vis-viva velocity, radial distance, apparent retrograde detection, theoretical transit light curves, moon phase tracking, orbital events ticker, side-by-side system comparison, PNG screenshot export, and persistent per-body study notes.
+- **Analytical 3D Overlays**: Habitable zone band, spacetime gravity wells, Hill sphere & Roche limit stability heatmaps, L1–L5 Lagrange points and stability contours, heliopause/termination shock, stellar parallax, **Light-Travel Delay (`.`)** simulating retarded planetary positions based on distance from the host star with true-position ghost rings and Keplerian photon lag arcs, orbital resonance beams, velocity vectors, zodiac constellations, spectral class halos, and day/night rotation cycles.
+- **Live Telemetry & Reference Tools**: Live vis-viva velocity, radial distance, apparent retrograde detection, theoretical transit light curves, moon phase tracking, orbital events ticker, side-by-side system comparison, PNG screenshot export, persistent per-body study notes, and **Google Search Grounding** inside the Review Notes modal (`N`) for real-time scientific updates, upcoming astronomical events, active mission briefings, and verified web citations.
+- **Authentic Spacecraft Audio Recordings**: When inspecting bodies with real NASA/JPL or University of Iowa spacecraft recordings (Mars Perseverance microphone, Sol Cassini solar radio burst, Earth magnetospheric chorus, Jupiter & Europa Juno/Voyager plasma waves, and Saturn Cassini auroral radio emissions), an inline audio player appears in the Telemetry Card with mission provenance and archive links. Bodies without real recordings show no audio controls.
+- **Immersive WebXR VR Mode**: Toggle **VR Mode** in the bottom control dock on WebXR-compatible headsets (Meta Quest, Apple Vision Pro, PCVR) to step inside the active Three.js star system in stereoscopic 6DoF VR, with dual-controller laser body selection, grip overview reset, and thumbstick flight locomotion.
 
 ## How to Download & Run This App
 
@@ -60,11 +62,10 @@ Whether you are inspecting the Earth–Moon eclipse geometry, exploring resonant
    ```bash
    npm install
    ```
-3. *(Optional)* Copy `.env.example` to `.env` if you are configuring an external host URL (`APP_URL`):
+3. *(Optional)* Copy `.env.example` to `.env` and set `GEMINI_API_KEY` if you want live **Google Search Grounding** briefings inside the Review Notes modal (the 3D orrery simulation itself runs completely offline without any keys):
    ```bash
    cp .env.example .env
    ```
-   No API keys are required to run the simulator locally—all textures, geometry, and astrophysics calculations run client-side.
 4. Start the development server:
    ```bash
    npm run dev
@@ -85,6 +86,7 @@ Whether you are inspecting the Earth–Moon eclipse geometry, exploring resonant
 ## Project Structure & Key Components
 
 ```text
+server.ts                         # Express + Vite full-stack server exposing /api/astronomy/briefing (Gemini Google Search Grounding)
 src/
 ├── App.tsx                       # Root state coordinator, header navigation, shortcuts, and HUD layout
 ├── main.tsx                      # React 19 entry point
@@ -94,22 +96,29 @@ src/
 ├── components/
 │   ├── OrreryViewport.tsx        # Three.js WebGLRenderer, EffectComposer, render loop & lazy overlays
 │   ├── BottomControlDock.tsx     # Collapsible unified bottom dock (body focus, camera views, time scale, overlays)
-│   ├── TelemetryCard.tsx         # System/planet/moon telemetry, transit light curve, retrograde status & notes
+│   ├── TelemetryCard.tsx         # System/planet/moon telemetry, transit light curve, retrograde status & real spacecraft audio
+│   ├── RealSpaceAudioPlayer.tsx  # Inline HTML5 player for verified NASA/JPL/UIowa spacecraft recordings
 │   ├── DiscoveryPanel.tsx        # Habitable Zone Discovery Mode filters and ESI-ranked candidate explorer
 │   ├── StarClusterPanel.tsx      # Star Cluster View neighboring-star catalogue navigator & bearing telemetry
+│   ├── StarClusterBubbleChart.tsx# Interactive D3 bubble chart (H-R plot & class pack) for spectral classes & luminosities
 │   ├── ScaleComparisonOverlay.tsx# D3-powered floating true-scale silhouette & orbital distance comparison overlay
 │   ├── OrbitalEventTicker.tsx    # Bottom bar tracking upcoming conjunctions, oppositions, and active eclipses
-│   ├── MoonPhasesPanel.tsx       # Satellite phase diagram and moon focus controls for planets with moons
+│   ├── MoonPhasesPanel.tsx       # Satellite phase diagram, moon focus controls & mini D3 transit light curve
+│   ├── MiniTransitLightCurve.tsx # Interactive D3 transit photometry dip chart driven by orbital period & duration
 │   ├── ParallaxPanel.tsx         # Live stellar parallax baseline and arcsecond displacement readout
 │   ├── SystemComparisonModal.tsx # Side-by-side star system and planetary comparison modal
-│   ├── SolarSystemNotesModal.tsx # Reference catalog and editable field notes across celestial bodies
+│   ├── SolarSystemNotesModal.tsx # Reference catalog, editable field notes & live Google Search grounded updates
+│   ├── ChemicalCompositionModal.tsx # D3 bar chart modal of planetary chemical composition (Silicates, Metals, H2O, Gas)
 │   └── KeyboardShortcutsModal.tsx# Interactive reference for all keyboard shortcuts (?)
 ├── data/
 │   ├── __tests__/
-│   │   └── astrophysics.test.ts  # Vitest benchmarks for orbits, ESI, resonances, Hill spheres, star cluster & scale comparison
+│   │   └── astrophysics.test.ts  # Vitest benchmarks for orbits, ESI, resonances, Hill spheres, star cluster, scale & briefing
+│   ├── astronomyBriefing.ts      # Client API & safe parser for Google Search grounded astronomy briefings
 │   ├── systems.ts                # Star system catalog, Planckian star color profiles, Keplerian & retrograde solvers
 │   ├── habitability.ts           # Earth Similarity Index (ESI), insolation flux, and Discovery Mode filtering
 │   ├── starClusterCatalog.ts     # Gaia/Hipparcos neighboring star catalogue, J2000 ecliptic projection & nav web
+│   ├── starClusterChart.ts       # D3 bubble chart spectral bucketing, log-luminosity scaling & force/pack layouts
+│   ├── fastTravel.ts             # Fast Travel planet destination catalog, filtering & orbital formatters
 │   ├── scaleComparison.ts        # Cross-system planetary scale catalog, pairwise ratio math & comparison presets
 │   ├── orbitalEvents.ts          # Conjunction, opposition, periapsis, and eclipse prediction engine
 │   ├── hillSphereMetrics.ts      # Hill sphere, Roche limit, and sphere-of-influence (SOI) calculations
@@ -117,10 +126,14 @@ src/
 │   ├── telemetryFormatters.ts    # Pure orbital period, tidal, inclination, and axial-tilt formatters
 │   ├── transitLightCurve.ts      # Theoretical transit photometry flux curve generator
 │   ├── moonPhases.ts             # Lunar phase angle and illumination geometry
+│   ├── lightTravelDelay.ts       # Retarded light-emission epoch solver & physical light-time telemetry
 │   ├── parallax.ts               # Benchmark star catalog and parallax displacement math
-│   └── planetaryNotes.ts         # Reference descriptions and localStorage-backed user notes
+│   ├── realSpaceAudio.ts         # Verified NASA/JPL & Univ. of Iowa real spacecraft audio catalog
+│   ├── planetaryNotes.ts         # Reference descriptions and localStorage-backed user notes
+│   └── planetaryComposition.ts   # Bulk chemical composition dataset & D3 bar chart layout helpers
 └── three/
     ├── cameraController.ts       # Quintic smootherstep camera flight & orbiting-body tracking controller
+    ├── webXrController.ts        # WebXR immersive-vr probing, horizon-level XR rig, laser rays & thumbstick flight
     ├── pickingController.ts      # Layer-1 raycasting & screen-space proximity celestial target picker
     ├── labelProjector.ts         # Zero-GC 3D-to-screen DOM label projection helper
     ├── starClusterLayer.ts       # Lazy-initialized 3D Star Cluster navigational background, distance rings & reticle
@@ -128,6 +141,7 @@ src/
     ├── proceduralTextures.ts     # Canvas-generated equirectangular albedo, bump, cloud, night & lazy false-color maps
     ├── planetaryGeography.ts     # Procedural topographic and atmospheric feature synthesis
     ├── gravityWell.ts            # 3D spacetime curvature mesh deformation overlay (lazy-initialized)
+    ├── lightDelayOverlay.ts      # 3D true-position ghost markers, photon lag arcs & starlight wavefronts (lazy-initialized)
     ├── lagrangeContours.ts       # Rotating-frame L1–L5 effective potential contour plots (lazy-initialized)
     ├── orbitalResonanceOverlay.ts# 3D resonance alignment arcs and conjunction pulses (lazy-initialized)
     ├── rotationCycleOverlay.ts   # Sidereal spin axis, meridian, and day/night terminator visualizer
@@ -140,4 +154,4 @@ src/
 
 ## Keyboard Shortcuts
 
-Press `?` inside the app to view all shortcuts, including `Space` (play/pause), `1`–`5` (switch star systems), `←`/`→` (cycle bodies), `/` (Discovery Mode), `\` (Star Cluster View), `=` (Scale Comparison), `Z` (habitable zone), `V` (camera perspective), `S` (PNG screenshot), and `H` (Zen mode).
+Press `?` inside the app to view all shortcuts, including `Space` (play/pause), `1`–`5` (switch star systems), `←`/`→` (cycle bodies), `/` (Discovery Mode), `\` (Star Cluster View), `=` (Scale Comparison), `.` (Light-Travel Delay), `Z` (habitable zone), `V` (camera perspective), `S` (PNG screenshot), and `H` (Zen mode).

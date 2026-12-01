@@ -8,6 +8,7 @@ export type CameraViewMode = 'top-down' | 'isometric' | 'system-follow';
 export interface CameraFlightState {
   pendingInit: boolean;
   active: boolean;
+  isFastTravel: boolean;
   progress: number;
   duration: number;
   arcHeight: number;
@@ -28,6 +29,7 @@ export interface CameraGoalInput {
   showHillSphere: boolean;
   showHeliopause: boolean;
   showVelocityVectors: boolean;
+  showTidalForces: boolean;
   showRings: boolean;
   hillRadiusScene: number;
 }
@@ -42,6 +44,7 @@ export function createCameraFlightState(): CameraFlightState {
   return {
     pendingInit: false,
     active: false,
+    isFastTravel: false,
     progress: 0,
     duration: 1.2,
     arcHeight: 0,
@@ -51,6 +54,19 @@ export function createCameraFlightState(): CameraFlightState {
     customGoalPos: new THREE.Vector3(),
     customGoalTarget: new THREE.Vector3(),
   };
+}
+
+export function computeFastTravelFlightParams(
+  travelDist: number,
+  targetShift: number,
+  prefersReducedMotion: boolean
+): { duration: number; arcHeight: number } {
+  if (prefersReducedMotion) {
+    return { duration: 0.28, arcHeight: 0 };
+  }
+  const duration = THREE.MathUtils.clamp(1.05 + travelDist * 0.011, 1.1, 1.85);
+  const arcHeight = targetShift < 2 ? 0 : Math.min(travelDist * 0.17, 18);
+  return { duration, arcHeight };
 }
 
 export function computeCameraGoalPose(
@@ -68,6 +84,7 @@ export function computeCameraGoalPose(
     showHillSphere,
     showHeliopause,
     showVelocityVectors,
+    showTidalForces,
     showRings,
     hillRadiusScene,
   } = input;
@@ -110,7 +127,14 @@ export function computeCameraGoalPose(
     const velDistMin = showVelocityVectors
       ? focusedPlanet.data.visualRadius * 3.2 + 5.8
       : 0;
-    const dist = Math.max(baseDist, hillRadiusScene * 2.85, velDistMin);
+    const maxMoonOrbit = focusedPlanet.moons.reduce(
+      (maxR, m) => Math.max(maxR, m.spec.orbitRadiusScene),
+      0
+    );
+    const tidalDistMin = showTidalForces
+      ? Math.max(focusedPlanet.data.visualRadius * 4.2 + 3.6, maxMoonOrbit * 1.65)
+      : 0;
+    const dist = Math.max(baseDist, hillRadiusScene * 2.85, velDistMin, tidalDistMin);
 
     if (viewMode === 'top-down') {
       outPos.set(curPos.x, curPos.y + dist * 1.45, curPos.z + 0.01);
@@ -183,6 +207,7 @@ export function stepCameraFlightAndTracking(params: {
   prevMoonPos: Map<string, THREE.Vector3>;
   goalTargetScratch: THREE.Vector3;
   goalPosScratch: THREE.Vector3;
+  onFastTravelComplete?: () => void;
 }): void {
   const {
     flight,
@@ -196,6 +221,7 @@ export function stepCameraFlightAndTracking(params: {
     prevMoonPos,
     goalTargetScratch,
     goalPosScratch,
+    onFastTravelComplete,
   } = params;
 
   if (flight.pendingInit) {
@@ -210,18 +236,37 @@ export function stepCameraFlightAndTracking(params: {
     flight.startTarget.copy(controls.target);
     const travelDist = flight.startPos.distanceTo(goalPosScratch);
     const targetShift = flight.startTarget.distanceTo(goalTargetScratch);
+    const epsilon = flight.isFastTravel ? 0.02 : 0.05;
 
-    if (travelDist < 0.05 && targetShift < 0.05) {
+    if (travelDist < epsilon && targetShift < epsilon) {
+      const wasFastTravel = flight.isFastTravel;
+      controls.target.copy(goalTargetScratch);
+      camera.position.copy(goalPosScratch);
+      controls.update();
       flight.active = false;
+      flight.isFastTravel = false;
       flight.useCustomGoal = false;
+      if (wasFastTravel) {
+        onFastTravelComplete?.();
+      }
     } else {
       flight.active = true;
       flight.progress = 0;
-      flight.duration = prefersReducedMotion
-        ? 0.25
-        : THREE.MathUtils.clamp(0.85 + travelDist * 0.011, 0.95, 1.75);
-      flight.arcHeight =
-        prefersReducedMotion || targetShift < 4 ? 0 : Math.min(travelDist * 0.14, 14);
+      if (flight.isFastTravel) {
+        const fastParams = computeFastTravelFlightParams(
+          travelDist,
+          targetShift,
+          prefersReducedMotion
+        );
+        flight.duration = fastParams.duration;
+        flight.arcHeight = fastParams.arcHeight;
+      } else {
+        flight.duration = prefersReducedMotion
+          ? 0.25
+          : THREE.MathUtils.clamp(0.85 + travelDist * 0.011, 0.95, 1.75);
+        flight.arcHeight =
+          prefersReducedMotion || targetShift < 4 ? 0 : Math.min(travelDist * 0.14, 14);
+      }
     }
   }
 
@@ -246,9 +291,18 @@ export function stepCameraFlightAndTracking(params: {
     controls.update();
 
     if (t >= 1) {
+      const wasFastTravel = flight.isFastTravel;
+      // Lock exact centered pose on arrival frame
+      controls.target.copy(goalTargetScratch);
+      camera.position.copy(goalPosScratch);
+      controls.update();
       flight.active = false;
+      flight.isFastTravel = false;
       flight.useCustomGoal = false;
       controls.enableDamping = !isSoftwareGl;
+      if (wasFastTravel) {
+        onFastTravelComplete?.();
+      }
     }
     return;
   }

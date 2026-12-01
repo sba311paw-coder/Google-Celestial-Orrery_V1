@@ -1,20 +1,24 @@
-import React, { useMemo, useState } from 'react';
-import { ChevronDown, ChevronUp, Moon, Sun } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown, ChevronUp, Gauge, Moon, Pause, Play, Sun } from 'lucide-react';
 import { MoonPhaseSnapshot, computePlanetMoonPhases } from '../data/moonPhases';
 import {
   ActiveEclipseTelemetry,
   ECLIPSE_IMMINENT_WINDOW_DAYS,
 } from '../data/orbitalEvents';
 import { CelestialBodyData, StarSystemData } from '../data/systems';
+import { MiniTransitLightCurve } from './MiniTransitLightCurve';
 
 interface MoonPhasesPanelProps {
   system: StarSystemData;
   planet: CelestialBodyData;
   focusedMoonId: string | null;
   simDays: number;
+  isPlaying: boolean;
+  timeScaleDaysPerSec: number;
   activeEclipses: ActiveEclipseTelemetry[];
   onSelectMoon: (planetId: string, moonId: string) => void;
   onSelectPlanet: (planetId: string) => void;
+  onSetTimeScale?: (daysPerSec: number) => void;
 }
 
 function buildLitPhasePath(
@@ -161,15 +165,78 @@ export const MoonPhasesPanel: React.FC<MoonPhasesPanelProps> = ({
   planet,
   focusedMoonId,
   simDays,
+  isPlaying,
+  timeScaleDaysPerSec,
   activeEclipses,
   onSelectMoon,
   onSelectPlanet,
+  onSetTimeScale,
 }) => {
   const [collapsed, setCollapsed] = useState(false);
+  const [readoutHeld, setReadoutHeld] = useState(false);
+  const [isHovered, setIsHovered] = useState(false);
+  const [sampledSimDays, setSampledSimDays] = useState<number>(simDays);
+  const [sampledEclipses, setSampledEclipses] = useState<ActiveEclipseTelemetry[]>(activeEclipses);
+
+  const lastSampleMsRef = useRef<number>(0);
+  const prevSimDaysRef = useRef<number>(simDays);
+  const prevContextKeyRef = useRef<string>(`${system.id}:${planet.id}`);
+
+  const fastestMoonPeriodDays = useMemo(() => {
+    const moons = planet.moons ?? [];
+    if (moons.length === 0) return 27.3;
+    return moons.reduce((minP, m) => Math.min(minP, Math.max(0.08, Math.abs(m.orbitalPeriodDays))), Infinity);
+  }, [planet.moons]);
+
+  const absSpeed = Math.abs(timeScaleDaysPerSec);
+  const maxCyclesPerSec = isPlaying ? absSpeed / fastestMoonPeriodDays : 0;
+  // Adaptive calm display cadence so fast moons (e.g. Titania/Io at high d/s) never strobe unreadable numbers
+  const sampleIntervalMs =
+    maxCyclesPerSec > 0.35 ? 1800 : maxCyclesPerSec > 0.12 ? 950 : 350;
+  const recommendedMoonPace = fastestMoonPeriodDays < 2.5 ? 0.2 : 0.5;
+  const isHighMoonSpeed = isPlaying && maxCyclesPerSec > 0.25;
+
+  useEffect(() => {
+    const contextKey = `${system.id}:${planet.id}`;
+    const contextChanged = contextKey !== prevContextKeyRef.current;
+    const prevDays = prevSimDaysRef.current;
+    prevSimDaysRef.current = simDays;
+
+    const jumpedEpoch = Math.abs(simDays - prevDays) > Math.max(0.8, absSpeed * 0.7);
+    const now = performance.now();
+
+    if (contextChanged || !isPlaying || jumpedEpoch) {
+      prevContextKeyRef.current = contextKey;
+      lastSampleMsRef.current = now;
+      setSampledSimDays(simDays);
+      setSampledEclipses(activeEclipses);
+      return;
+    }
+
+    if (readoutHeld || isHovered) {
+      return;
+    }
+
+    if (now - lastSampleMsRef.current >= sampleIntervalMs) {
+      lastSampleMsRef.current = now;
+      setSampledSimDays(simDays);
+      setSampledEclipses(activeEclipses);
+    }
+  }, [
+    system.id,
+    planet.id,
+    simDays,
+    activeEclipses,
+    isPlaying,
+    absSpeed,
+    readoutHeld,
+    isHovered,
+    sampleIntervalMs,
+  ]);
 
   const summary = useMemo(
-    () => computePlanetMoonPhases(system, planet, simDays, activeEclipses),
-    [system, planet, simDays, activeEclipses]
+    () => computePlanetMoonPhases(system, planet, sampledSimDays, sampledEclipses),
+    [system, planet, sampledSimDays, sampledEclipses]
   );
 
   if (!summary || summary.moons.length === 0) return null;
@@ -179,6 +246,8 @@ export const MoonPhasesPanel: React.FC<MoonPhasesPanelProps> = ({
   return (
     <aside
       aria-label={`${planet.name} Moon Phases`}
+      onPointerEnter={() => setIsHovered(true)}
+      onPointerLeave={() => setIsHovered(false)}
       className="pointer-events-auto w-[280px] sm:w-[316px] flex flex-col rounded-xl border border-slate-800/90 bg-[#0a0f1c]/92 text-slate-100 shadow-2xl overflow-hidden min-h-0"
     >
       {/* Header */}
@@ -205,19 +274,68 @@ export const MoonPhasesPanel: React.FC<MoonPhasesPanelProps> = ({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setCollapsed((c) => !c)}
-          aria-label={collapsed ? 'Expand Moon Phases panel' : 'Collapse Moon Phases panel'}
-          title={collapsed ? 'Expand Moon Phases' : 'Collapse Moon Phases'}
-          className="p-1 text-slate-400 hover:text-white hover:bg-slate-800/70 rounded transition-colors cursor-pointer shrink-0"
-        >
-          {collapsed ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          {!collapsed && isPlaying && (
+            <button
+              type="button"
+              onClick={() => setReadoutHeld((h) => !h)}
+              aria-pressed={readoutHeld}
+              title={
+                readoutHeld
+                  ? 'Resume live moon phase updates'
+                  : 'Hold current moon phase values for easier reading'
+              }
+              className={`flex items-center gap-1 px-1.5 py-1 rounded text-[10px] font-medium border transition-colors cursor-pointer ${
+                readoutHeld
+                  ? 'border-amber-400/55 bg-amber-500/18 text-amber-200'
+                  : 'border-slate-800 bg-slate-900/80 text-slate-300 hover:text-white hover:border-slate-700'
+              }`}
+            >
+              {readoutHeld ? <Play className="w-2.5 h-2.5" /> : <Pause className="w-2.5 h-2.5" />}
+              <span>{readoutHeld ? 'Live' : 'Hold'}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setCollapsed((c) => !c)}
+            aria-label={collapsed ? 'Expand Moon Phases panel' : 'Collapse Moon Phases panel'}
+            title={collapsed ? 'Expand Moon Phases' : 'Collapse Moon Phases'}
+            className="p-1 text-slate-400 hover:text-white hover:bg-slate-800/70 rounded transition-colors cursor-pointer shrink-0"
+          >
+            {collapsed ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
+          </button>
+        </div>
       </div>
 
       {!collapsed && (
         <div className="p-3.5 space-y-3 overflow-y-auto orrery-scroll min-h-0">
+          {(isHighMoonSpeed || readoutHeld || isHovered) && isPlaying && (
+            <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-slate-800/85 bg-[#060a14]/90 text-[10.5px] text-slate-300">
+              <span className="truncate">
+                {readoutHeld
+                  ? 'Readout held — click Live to resume'
+                  : isHovered
+                    ? 'Paused while inspecting'
+                    : `Calm snapshot (${(sampleIntervalMs / 1000).toFixed(1)}s cadence)`}
+              </span>
+              {isHighMoonSpeed && onSetTimeScale && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const sign = timeScaleDaysPerSec < 0 ? -1 : 1;
+                    onSetTimeScale(recommendedMoonPace * sign);
+                    setReadoutHeld(false);
+                  }}
+                  title={`Slow simulation to ${recommendedMoonPace} d/s to watch moon phases glide smoothly`}
+                  className="flex items-center gap-1 px-1.5 py-0.5 rounded border border-cyan-500/40 bg-cyan-500/12 text-cyan-200 hover:bg-cyan-500/22 font-mono-tabular whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                >
+                  <Gauge className="w-2.5 h-2.5" />
+                  <span>{recommendedMoonPace} d/s</span>
+                </button>
+              )}
+            </div>
+          )}
           {/* Top-down Sun-relative Orbital Geometry Compass */}
           <div className="rounded-lg border border-slate-800/80 bg-[#060a14]/90 px-2.5 py-2">
             <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-slate-400 mb-1">
@@ -398,7 +516,7 @@ export const MoonPhasesPanel: React.FC<MoonPhasesPanelProps> = ({
               const illumPct = (snap.illumination * 100).toFixed(1);
               const isRetrograde = snap.moon.orbitalPeriodDays < 0;
               const eclipse = snap.activeEclipse;
-              const startsInDays = eclipse ? Math.max(0, eclipse.startSimDays - simDays) : 0;
+              const startsInDays = eclipse ? Math.max(0, eclipse.startSimDays - sampledSimDays) : 0;
               const isImminent =
                 Boolean(eclipse) &&
                 (eclipse?.status === 'imminent' ||
@@ -407,7 +525,7 @@ export const MoonPhasesPanel: React.FC<MoonPhasesPanelProps> = ({
               const remainingEclipseDays = eclipse
                 ? isImminent
                   ? totalEclipseDays
-                  : Math.max(0, Math.min(totalEclipseDays, eclipse.endSimDays - simDays))
+                  : Math.max(0, Math.min(totalEclipseDays, eclipse.endSimDays - sampledSimDays))
                 : 0;
               const barPct = eclipse
                 ? isImminent
@@ -530,6 +648,9 @@ export const MoonPhasesPanel: React.FC<MoonPhasesPanelProps> = ({
               );
             })}
           </div>
+
+          {/* Mini D3 Transit Light-Curve Chart */}
+          <MiniTransitLightCurve planet={planet} star={system.star} />
         </div>
       )}
     </aside>
