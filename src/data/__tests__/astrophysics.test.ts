@@ -47,6 +47,69 @@ import {
   MAX_STAR_GLOW_INTENSITY,
   MIN_STAR_GLOW_INTENSITY,
 } from '../starGlow';
+import {
+  DEFAULT_LIGHTING_ENVIRONMENT,
+  getLightingEnvironmentPreset,
+  getNextLightingEnvironmentPreset,
+  kelvinToHexColor,
+  LIGHTING_ENVIRONMENT_PRESETS,
+  resolveLightingRigTargets,
+} from '../lightingEnvironment';
+import {
+  buildPeriodHistogramData,
+  computeHarmonicReferenceLines,
+  formatPeriodCompact,
+  matchNearestHarmonicRatio,
+} from '../periodHistogram';
+import {
+  buildIdealCircularOrbitPoints,
+  computeApsidalDeviationMetrics,
+  formatEccentricityAU,
+  pickHighlightEccentricPlanet,
+} from '../circularOrbitOverlay';
+import { buildCircularOrbitOverlay } from '../../three/circularOrbitOverlay';
+import {
+  computeDraggedPhaseOffsetDeg,
+  evalOrbitPointAtTrueAnomaly,
+  formatSignedPhaseDeg,
+  getOrbitalPlaneNormal,
+  normalizePositiveDegrees,
+  normalizeSignedDegrees,
+  phaseOffsetDegToDays,
+  worldPointToOrbitMeanAnomalyRad,
+} from '../orbitalPhasing';
+import {
+  computeCameraAngleFlareResponse,
+  computeLuminosityClassOpticalProfile,
+  parseYerkesLuminosityClass,
+} from '../stellarBloomOptics';
+import { buildStellarLensFlarePass, MAX_FLARE_STARS } from '../../three/stellarLensFlarePass';
+import {
+  clearSystemOrbitColors,
+  computeFadeOrbitPathAlpha,
+  computeFadeOrbitTrailWeight,
+  countCustomizedOrbitsInSystem,
+  generateHighContrastSystemOrbitColors,
+  getDefaultOrbitColorHex,
+  hasCustomOrbitColor,
+  ORBIT_COLOR_SWATCHES,
+  resolveOrbitColorHex,
+} from '../orbitAppearance';
+import {
+  extractStarSpectralCode,
+  extractStarSpectralLetter,
+  filterStarSystems,
+} from '../systemSearch';
+import {
+  createResonanceNotificationTracker,
+  evaluateResonanceApproaches,
+  selectNewResonanceNotifications,
+} from '../resonanceNotifications';
+import {
+  buildZodiacConstellationsOverlay,
+  CONSTELLATION_NAMED_STARS,
+  ZODIAC_CONSTELLATION_LABELS,
+} from '../../three/zodiacConstellations';
 import { computePlanetHillMetrics, computeStarHillMetrics } from '../hillSphereMetrics';
 import {
   computeUpcomingOrbitalEvents,
@@ -127,9 +190,50 @@ import {
 } from '../fastTravel';
 import {
   buildD3TransitLightCurveGeometry,
+  computeSystemLightCurveWindow,
+  evaluatePlanetTransitAtEpoch,
+  evaluateSystemPhotometryAtEpoch,
+  findNextTransitEpoch,
+  formatTransitDepthPpm,
   formatTransitHourOffset,
   formatTransitPeriodCompact,
+  getDefaultPhotometryWindowDays,
 } from '../transitLightCurve';
+import {
+  buildLagrangeManeuverCsvFilename,
+  buildLagrangeManeuverTrajectoryCsv,
+  computeCr3bpEffectivePotential,
+  computeDepartureThrustVector,
+  computeGhostManeuverGeometry,
+  computeGhostManeuverTelemetry,
+  computeGhostPathArrivalTelemetry,
+  computeGhostPathBufferRadiusNorm,
+  computeGhostPathShimmerSpec,
+  computeGravityAssistManeuverGeometry,
+  computeGravityAssistTelemetry,
+  computeLagrangeMarkerPulse,
+  computeLagrangePathGeometry,
+  computeLagrangePathTelemetry,
+  computeLagrangePointTooltipData,
+  evaluateGhostPathBufferProximity,
+  evaluateGhostPathShimmer,
+  formatBufferClearanceKm,
+  formatLagrangeDistanceKm,
+  formatManeuverDeltaV,
+  formatManeuverTofDays,
+  formatMassRatioScientific,
+  formatPrimaryDistanceAU,
+  formatPrimaryDistanceKm,
+  formatSimRealDurationSec,
+  formatSimTimeScaleRate,
+  formatThrustAzimuth,
+  LAGRANGE_TARGET_IDS,
+  pickGravityAssistBody,
+  pickLagrangePathTargetPlanet,
+  ROUTH_CRITICAL_MASS_RATIO,
+  solveCr3bpLagrangePoints,
+} from '../lagrangePath';
+import { buildLagrangePathOverlay } from '../../three/lagrangePathOverlay';
 import {
   computeCompositionBarChartLayout,
   formatCompositionPercent,
@@ -1290,4 +1394,1632 @@ describe('Spectral-class star glow color & adjustable intensity parameters', () 
     expect(max.starfieldBrightness).toBeGreaterThan(nominal.starfieldBrightness);
   });
 });
+
+describe('Planetary orbit color customization & Fade Orbit opacity curves', () => {
+  it('resolves default and custom planetary orbit colors, generates distinct system palettes, and resets per system', () => {
+    const solar = STAR_SYSTEMS.find((s) => s.id === 'solar')!;
+    const trappist = STAR_SYSTEMS.find((s) => s.id === 'trappist1')!;
+    const earth = solar.planets.find((p) => p.id === 'earth')!;
+    const mars = solar.planets.find((p) => p.id === 'mars')!;
+
+    // Habitable zone default is emerald; non-HZ defaults to swatchColor
+    expect(getDefaultOrbitColorHex(earth)).toBe('#34d399');
+    expect(resolveOrbitColorHex(earth, {})).toBe('#34d399');
+    expect(resolveOrbitColorHex(mars, {})).toBe(mars.swatchColor.toLowerCase());
+
+    // Valid custom hex overrides default; malformed values safely fall back
+    const custom = { earth: '#F472B6', mars: 'not-a-color' };
+    expect(resolveOrbitColorHex(earth, custom)).toBe('#f472b6');
+    expect(resolveOrbitColorHex(mars, custom)).toBe(mars.swatchColor.toLowerCase());
+    expect(hasCustomOrbitColor(earth, custom)).toBe(true);
+    expect(hasCustomOrbitColor(mars, custom)).toBe(false);
+    expect(countCustomizedOrbitsInSystem(solar, custom)).toBe(1);
+
+    // High-contrast auto-palette assigns distinct swatches to all planets in TRAPPIST-1
+    // while preserving overrides from Solar System
+    const withTrappist = generateHighContrastSystemOrbitColors(trappist, { earth: '#f472b6' });
+    const trappistHexes = trappist.planets.map((p) => withTrappist[p.id]);
+    expect(new Set(trappistHexes).size).toBe(
+      Math.min(trappist.planets.length, ORBIT_COLOR_SWATCHES.length)
+    );
+    expect(withTrappist.earth).toBe('#f472b6');
+    expect(countCustomizedOrbitsInSystem(trappist, withTrappist)).toBeGreaterThan(0);
+
+    // Clearing TRAPPIST-1 leaves Solar System customization intact
+    const afterClear = clearSystemOrbitColors(trappist, withTrappist);
+    expect(countCustomizedOrbitsInSystem(trappist, afterClear)).toBe(0);
+    expect(afterClear.earth).toBe('#f472b6');
+  });
+
+  it('decays older orbital path and trail segments smoothly when Fade Orbit is enabled and provides normalized eccentric anomaly', () => {
+    // Disabled Fade Orbit keeps uniform full alpha along the orbital ellipse
+    expect(computeFadeOrbitPathAlpha(0, false)).toBe(1);
+    expect(computeFadeOrbitPathAlpha(0.5, false)).toBe(1);
+    expect(computeFadeOrbitPathAlpha(0.95, false)).toBe(1);
+
+    // Enabled Fade Orbit is brightest at the planet (age=0) and monotonically fades behind it
+    const a0 = computeFadeOrbitPathAlpha(0.0, true);
+    const aQuarter = computeFadeOrbitPathAlpha(0.25, true);
+    const aHalf = computeFadeOrbitPathAlpha(0.5, true);
+    const aOldest = computeFadeOrbitPathAlpha(0.95, true);
+    expect(a0).toBeCloseTo(1.0, 6);
+    expect(aQuarter).toBeLessThan(a0);
+    expect(aHalf).toBeLessThan(aQuarter);
+    expect(aOldest).toBeLessThan(aHalf);
+    expect(aOldest).toBeGreaterThan(0.04);
+    expect(aOldest).toBeLessThan(0.12);
+
+    // Wrap-around continuity across phase boundaries
+    expect(computeFadeOrbitPathAlpha(-0.25, true)).toBeCloseTo(
+      computeFadeOrbitPathAlpha(0.75, true),
+      6
+    );
+
+    // Swept motion trail fades older segments all the way to 0 when Fade Orbit is active
+    expect(computeFadeOrbitTrailWeight(0, true)).toBe(0);
+    expect(computeFadeOrbitTrailWeight(1, true)).toBe(1);
+    expect(computeFadeOrbitTrailWeight(0.4, true)).toBeLessThan(
+      computeFadeOrbitTrailWeight(0.4, false)
+    );
+    expect(computeFadeOrbitTrailWeight(0.8, true)).toBeGreaterThan(
+      computeFadeOrbitTrailWeight(0.4, true)
+    );
+
+    // Keplerian solver exposes normalized eccentricAnomalyRad in [0, 2π)
+    const solar = STAR_SYSTEMS.find((s) => s.id === 'solar')!;
+    const mercury = solar.planets.find((p) => p.id === 'mercury')!;
+    const state = computeKeplerianState(mercury, 42.5, solar.starMassSolar);
+    expect(state.eccentricAnomalyRad).toBeGreaterThanOrEqual(0);
+    expect(state.eccentricAnomalyRad).toBeLessThan(Math.PI * 2);
+  });
+});
+
+describe('Star system switcher search & spectral class filtering', () => {
+  it('extracts spectral codes and filters star systems accurately by name or spectral class', () => {
+    const solar = STAR_SYSTEMS.find((s) => s.id === 'solar')!;
+    const trappist = STAR_SYSTEMS.find((s) => s.id === 'trappist1')!;
+    const hd = STAR_SYSTEMS.find((s) => s.id === 'hd189733')!;
+
+    expect(extractStarSpectralCode(solar)).toBe('G2V');
+    expect(extractStarSpectralLetter(solar)).toBe('G');
+    expect(extractStarSpectralCode(trappist)).toBe('M8V');
+    expect(extractStarSpectralLetter(trappist)).toBe('M');
+    expect(extractStarSpectralCode(hd)).toBe('K2V');
+
+    // Empty query returns full catalog
+    expect(filterStarSystems(STAR_SYSTEMS, '   ').length).toBe(STAR_SYSTEMS.length);
+
+    // Filtering by single spectral letter M matches M-dwarfs without false-matching "Sol Syste[m]"
+    const mClass = filterStarSystems(STAR_SYSTEMS, 'M');
+    expect(mClass.map((s) => s.id)).toEqual(['trappist1', 'kepler186']);
+
+    // Filtering by natural spectral class phrases ("class g", "m-dwarf", "K2V", "orange")
+    expect(filterStarSystems(STAR_SYSTEMS, 'class g').map((s) => s.id)).toEqual([
+      'solar',
+      'cancri55',
+    ]);
+    expect(filterStarSystems(STAR_SYSTEMS, 'm-dwarf').map((s) => s.id)).toEqual([
+      'trappist1',
+      'kepler186',
+    ]);
+    expect(filterStarSystems(STAR_SYSTEMS, 'K2V').map((s) => s.id)).toEqual(['hd189733']);
+    expect(filterStarSystems(STAR_SYSTEMS, 'orange').map((s) => s.id)).toEqual(['hd189733']);
+
+    // Filtering by name (including space/hyphen-insensitive matching)
+    expect(filterStarSystems(STAR_SYSTEMS, 'trappist 1').map((s) => s.id)).toEqual(['trappist1']);
+    expect(filterStarSystems(STAR_SYSTEMS, 'hd189733').map((s) => s.id)).toEqual(['hd189733']);
+    expect(filterStarSystems(STAR_SYSTEMS, 'kepler').map((s) => s.id)).toEqual(['kepler186']);
+    expect(filterStarSystems(STAR_SYSTEMS, 'cancri').map((s) => s.id)).toEqual(['cancri55']);
+
+    // Unmatched query returns empty array cleanly
+    expect(filterStarSystems(STAR_SYSTEMS, 'O5V')).toEqual([]);
+  });
+});
+
+describe('Bottom-right orbital resonance approach notification engine', () => {
+  it('detects approaching orbital resonance points with ratios and groups simultaneous multi-planet chains', () => {
+    const trappist = STAR_SYSTEMS.find((s) => s.id === 'trappist1')!;
+    const solar = STAR_SYSTEMS.find((s) => s.id === 'solar')!;
+
+    // Scan TRAPPIST-1 over 25 days to verify real resonance ratios (3:2, 4:3, 2:1) & 3+ body chains trigger
+    const seenRatios = new Set<string>();
+    let sawMultiBody = false;
+    let sawTwoToOne = false;
+    for (let day = 0; day <= 25; day += 0.25) {
+      const events = evaluateResonanceApproaches(trappist, day);
+      for (const ev of events) {
+        seenRatios.add(ev.ratioLabel);
+        expect(ev.bodies.length).toBeGreaterThanOrEqual(2);
+        expect(ev.separationDeg).toBeLessThanOrEqual(14.0);
+        if (ev.ratioLabel.includes('2:1')) sawTwoToOne = true;
+        if (ev.isMultiBodyChain) {
+          sawMultiBody = true;
+          expect(ev.bodies.length).toBeGreaterThanOrEqual(3);
+        }
+      }
+    }
+    expect(seenRatios.size).toBeGreaterThan(0);
+    expect([...seenRatios].some((r) => r.includes('3:2') || r.includes('4:3'))).toBe(true);
+    expect(sawTwoToOne).toBe(true);
+    expect(sawMultiBody).toBe(true);
+
+    // Scan Solar System over a Jupiter–Saturn synodic cycle (~20 years) to verify 5:2 / 8:5 resonances trigger
+    let sawSolarResonance = false;
+    for (let day = 0; day <= 7500; day += 25) {
+      const events = evaluateResonanceApproaches(solar, day, { prevSimDays: day - 25 });
+      if (events.some((ev) => ev.ratioLabel === '5:2' || ev.ratioLabel === '8:5' || ev.ratioLabel === '2:1')) {
+        sawSolarResonance = true;
+        break;
+      }
+    }
+    expect(sawSolarResonance).toBe(true);
+  });
+
+  it('enforces exit hysteresis and per-resonance cooldown so notifications remain brief and non-intrusive', () => {
+    const trappist = STAR_SYSTEMS.find((s) => s.id === 'trappist1')!;
+    let sampleEvents = evaluateResonanceApproaches(trappist, 0);
+    for (let day = 0; day <= 15 && sampleEvents.length === 0; day += 0.2) {
+      sampleEvents = evaluateResonanceApproaches(trappist, day);
+    }
+    expect(sampleEvents.length).toBeGreaterThan(0);
+
+    const tracker = createResonanceNotificationTracker();
+    const firstBatch = selectNewResonanceNotifications(sampleEvents, tracker, 1000, {
+      cooldownMs: 10_000,
+    });
+    expect(firstBatch.length).toBeGreaterThan(0);
+
+    // Still inside the same approach window -> must NOT re-emit
+    const duplicateBatch = selectNewResonanceNotifications(sampleEvents, tracker, 2000, {
+      cooldownMs: 10_000,
+    });
+    expect(duplicateBatch).toEqual([]);
+
+    // Exits window then re-enters before cooldown expires -> suppressed by cooldown
+    selectNewResonanceNotifications([], tracker, 3000, { cooldownMs: 10_000 });
+    const cooledDownBatch = selectNewResonanceNotifications(sampleEvents, tracker, 5000, {
+      cooldownMs: 10_000,
+    });
+    expect(cooledDownBatch).toEqual([]);
+
+    // Exits window and re-enters after cooldown expires -> triggers again cleanly
+    selectNewResonanceNotifications([], tracker, 11500, { cooldownMs: 10_000 });
+    const rearmedBatch = selectNewResonanceNotifications(sampleEvents, tracker, 12000, {
+      cooldownMs: 10_000,
+    });
+    expect(rearmedBatch.length).toBe(firstBatch.length);
+  });
+});
+
+describe('3D Constellation lines and named star labels overlay', () => {
+  it('provides 12 zodiac constellations and unit-normalized 3D anchors for named navigational stars', () => {
+    expect(ZODIAC_CONSTELLATION_LABELS.length).toBe(12);
+    expect(CONSTELLATION_NAMED_STARS.length).toBeGreaterThanOrEqual(24);
+
+    const starNames = new Set(CONSTELLATION_NAMED_STARS.map((s) => s.name));
+    expect(starNames.has('Aldebaran')).toBe(true);
+    expect(starNames.has('Regulus')).toBe(true);
+    expect(starNames.has('Spica')).toBe(true);
+    expect(starNames.has('Antares')).toBe(true);
+    expect(starNames.has('Castor')).toBe(true);
+    expect(starNames.has('Pollux')).toBe(true);
+    expect(starNames.has('Hamal')).toBe(true);
+
+    const overlay = buildZodiacConstellationsOverlay();
+    expect(overlay.labels.length).toBe(12);
+    expect(overlay.starLabels.length).toBe(CONSTELLATION_NAMED_STARS.length);
+    for (const s of overlay.starLabels) {
+      expect(s.dir.length()).toBeCloseTo(1.0, 5);
+    }
+  });
+});
+
+describe('Three.js Lighting Environment presets (High Contrast, Soft Diffuse, Realistic Twilight)', () => {
+  it('exposes all three presets with valid Kelvin color temperatures and distinct ambient/directional lighting balance', () => {
+    expect(LIGHTING_ENVIRONMENT_PRESETS.map((p) => p.id)).toEqual([
+      'high-contrast',
+      'soft-diffuse',
+      'realistic-twilight',
+    ]);
+    expect(LIGHTING_ENVIRONMENT_PRESETS.map((p) => p.label)).toEqual([
+      'High Contrast',
+      'Soft Diffuse',
+      'Realistic Twilight',
+    ]);
+    expect(getLightingEnvironmentPreset(DEFAULT_LIGHTING_ENVIRONMENT).id).toBe(
+      'realistic-twilight'
+    );
+
+    // Cycling loops cleanly across all three presets
+    expect(getNextLightingEnvironmentPreset('high-contrast')).toBe('soft-diffuse');
+    expect(getNextLightingEnvironmentPreset('soft-diffuse')).toBe('realistic-twilight');
+    expect(getNextLightingEnvironmentPreset('realistic-twilight')).toBe('high-contrast');
+
+    // Kelvin blackbody conversion produces warm amber at 3400K and cool blue-white at 10000K
+    const warmHex = kelvinToHexColor(3400);
+    const coolHex = kelvinToHexColor(10000);
+    expect(warmHex).toMatch(/^#[0-9a-f]{6}$/);
+    expect(coolHex).toMatch(/^#[0-9a-f]{6}$/);
+    const warmR = parseInt(warmHex.slice(1, 3), 16);
+    const warmB = parseInt(warmHex.slice(5, 7), 16);
+    const coolR = parseInt(coolHex.slice(1, 3), 16);
+    const coolB = parseInt(coolHex.slice(5, 7), 16);
+    expect(warmR).toBeGreaterThan(warmB + 60);
+    expect(coolB).toBeGreaterThan(coolR + 30);
+
+    // Resolve targets for all three presets with ambient enabled
+    const highContrast = resolveLightingRigTargets('high-contrast', true, 1.0, 3.6);
+    const softDiffuse = resolveLightingRigTargets('soft-diffuse', true, 1.0, 3.6);
+    const twilight = resolveLightingRigTargets('realistic-twilight', true, 1.0, 3.6);
+
+    // High Contrast: lowest ambient fill, strongest directional & star key
+    expect(highContrast.ambientIntensity).toBeLessThan(twilight.ambientIntensity);
+    expect(twilight.ambientIntensity).toBeLessThan(softDiffuse.ambientIntensity);
+    expect(highContrast.directionalIntensity).toBeGreaterThan(twilight.directionalIntensity);
+    expect(twilight.directionalIntensity).toBeGreaterThan(softDiffuse.directionalIntensity);
+    expect(highContrast.starPointIntensity).toBeGreaterThan(softDiffuse.starPointIntensity);
+
+    // Realistic Twilight: warm low-angle directional ray paired with cooler ambient scatter
+    const twilightPreset = getLightingEnvironmentPreset('realistic-twilight');
+    expect(twilightPreset.directionalTempK).toBeLessThan(4000);
+    expect(twilightPreset.ambientTempK).toBeGreaterThan(9000);
+    expect(twilight.directionalPosition[1]).toBeLessThan(highContrast.directionalPosition[1]);
+
+    // Disabling Ambient Starlight reduces ambient, hemisphere, and IBL intensities cleanly
+    const twilightMuted = resolveLightingRigTargets('realistic-twilight', false, 1.0, 3.6);
+    expect(twilightMuted.ambientIntensity).toBeLessThan(twilight.ambientIntensity);
+    expect(twilightMuted.hemiIntensity).toBeLessThan(twilight.hemiIntensity);
+    expect(twilightMuted.environmentIntensity).toBeLessThan(twilight.environmentIntensity);
+    expect(twilightMuted.directionalIntensity).toBeCloseTo(twilight.directionalIntensity, 6);
+  });
+});
+
+describe('Orbital Period Histogram & harmonic relationship analysis', () => {
+  it('sorts system bodies by orbital period, detects TRAPPIST-1 harmonic chains, and resolves satellite Laplace resonances', () => {
+    const trappist = STAR_SYSTEMS.find((s) => s.id === 'trappist1')!;
+    const solar = STAR_SYSTEMS.find((s) => s.id === 'solar')!;
+
+    // TRAPPIST-1 planet histogram should be strictly ascending by orbital period
+    const t1Data = buildPeriodHistogramData(trappist, 'planets', 'trappist-d');
+    expect(t1Data.entries.length).toBe(7);
+    expect(t1Data.hasMoons).toBe(false);
+    expect(t1Data.referenceEntry?.id).toBe('trappist-d');
+    for (let i = 1; i < t1Data.entries.length; i++) {
+      expect(t1Data.entries[i].periodDays).toBeGreaterThan(t1Data.entries[i - 1].periodDays);
+    }
+
+    // TRAPPIST-1 displays rich low-order harmonic links (3:2, 4:3, 5:3, 8:5)
+    const t1Ratios = new Set(t1Data.harmonicLinks.map((l) => l.ratioLabel));
+    expect(t1Ratios.has('3:2')).toBe(true);
+    expect(t1Ratios.has('4:3')).toBe(true);
+    for (const link of t1Data.harmonicLinks) {
+      expect(link.innerIndex).toBeLessThan(link.outerIndex);
+      expect(link.lane).toBeGreaterThanOrEqual(0);
+    }
+
+    // Solar System with moons includes positive periods for retrograde Triton and detects Io-Europa 2:1 lock
+    const solarAll = buildPeriodHistogramData(solar, 'all-bodies', 'jupiter:io');
+    expect(solarAll.hasMoons).toBe(true);
+    expect(solarAll.entries.length).toBeGreaterThan(solar.planets.length);
+    const tritonEntry = solarAll.entries.find((e) => e.moonId === 'triton');
+    expect(tritonEntry).toBeDefined();
+    expect(tritonEntry!.periodDays).toBeGreaterThan(0);
+    expect(tritonEntry!.isRetrograde).toBe(true);
+    expect(
+      solarAll.harmonicLinks.some(
+        (l) => l.kind === 'moon-pair' && l.ratioLabel === '2:1' && l.innerName === 'Io'
+      )
+    ).toBe(true);
+
+    // Harmonic reference lines relative to reference body stay strictly within the visible domain
+    const refLines = computeHarmonicReferenceLines(4.049, 0.8, 25);
+    expect(refLines.some((l) => l.isReference && l.multiplier === 1)).toBe(true);
+    expect(refLines.some((l) => l.id === '3:2')).toBe(true);
+    expect(refLines.some((l) => l.id === '2:1')).toBe(true);
+    for (const line of refLines) {
+      expect(line.periodDays).toBeGreaterThan(0.8);
+      expect(line.periodDays).toBeLessThan(25);
+    }
+
+    // Compact formatting & harmonic matcher sanity
+    expect(formatPeriodCompact(365.256)).toBe('365 d');
+    expect(formatPeriodCompact(4332.59)).toContain('yr');
+    expect(matchNearestHarmonicRatio(1.505)?.ratioLabel).toBe('3:2');
+    expect(matchNearestHarmonicRatio(2.01)?.ratioLabel).toBe('2:1');
+  });
+});
+
+describe('Ideal circular orbit (e = 0) vs. Keplerian elliptical orbit eccentricity overlay', () => {
+  it('generates exact constant-radius circular vertices in the inclined orbital plane and accurate apsidal deviation vectors', () => {
+    const solar = STAR_SYSTEMS.find((s) => s.id === 'solar')!;
+    const mercury = solar.planets.find((p) => p.id === 'mercury')!;
+    const pts = buildIdealCircularOrbitPoints(mercury, 160);
+    expect(pts.length).toBe((160 + 1) * 3);
+
+    // Every point on the ideal circular reference orbit has exact radius = orbitRadiusScene
+    for (let i = 0; i <= 160; i++) {
+      const r = Math.hypot(pts[i * 3], pts[i * 3 + 1], pts[i * 3 + 2]);
+      expect(r).toBeCloseTo(mercury.orbitRadiusScene, 4);
+    }
+    // Closed loop: start point matches end point
+    expect(pts[0]).toBeCloseTo(pts[160 * 3], 4);
+    expect(pts[1]).toBeCloseTo(pts[160 * 3 + 1], 4);
+    expect(pts[2]).toBeCloseTo(pts[160 * 3 + 2], 4);
+
+    // Apsidal metrics: Mercury perihelion < a < aphelion, with exact radial offset r * eVisual
+    const metrics = computeApsidalDeviationMetrics(mercury);
+    expect(metrics.eccentricityTier).toBe('highly-eccentric');
+    expect(metrics.perihelionAU).toBeCloseTo(
+      mercury.semiMajorAxisAU * (1 - mercury.eccentricity),
+      5
+    );
+    expect(metrics.aphelionAU).toBeCloseTo(
+      mercury.semiMajorAxisAU * (1 + mercury.eccentricity),
+      5
+    );
+    const rPeriEllipse = Math.hypot(...metrics.perihelionEllipse);
+    const rPeriCircle = Math.hypot(...metrics.perihelionCircle);
+    const rAphEllipse = Math.hypot(...metrics.aphelionEllipse);
+    const rAphCircle = Math.hypot(...metrics.aphelionCircle);
+    expect(rPeriCircle).toBeCloseTo(mercury.orbitRadiusScene, 4);
+    expect(rAphCircle).toBeCloseTo(mercury.orbitRadiusScene, 4);
+    expect(rPeriCircle - rPeriEllipse).toBeCloseTo(
+      mercury.orbitRadiusScene * metrics.eVisual,
+      4
+    );
+    expect(rAphEllipse - rAphCircle).toBeCloseTo(
+      mercury.orbitRadiusScene * metrics.eVisual,
+      4
+    );
+    expect(formatEccentricityAU(metrics.perihelionAU)).toContain('AU');
+
+    // Highlight picker returns focused planet or highest-eccentricity planet by default
+    expect(pickHighlightEccentricPlanet(solar, null)?.id).toBe('mercury');
+    expect(pickHighlightEccentricPlanet(solar, 'mars')?.id).toBe('mars');
+
+    // Three.js overlay constructs dashed lines and handles focus transitions cleanly
+    const overlay = buildCircularOrbitOverlay(solar);
+    expect(overlay.root.children.length).toBeGreaterThanOrEqual(solar.planets.length);
+    expect(() => overlay.updateFocus('mercury')).not.toThrow();
+    expect(() => overlay.updateFocus(null)).not.toThrow();
+  });
+});
+
+describe('Interactive orbit-path longitudinal phasing & inverse Keplerian projection', () => {
+  it('computes unit-length orbital plane normals orthogonal to inclined orbits and round-trips Keplerian mean anomaly', () => {
+    const solar = STAR_SYSTEMS.find((s) => s.id === 'solar')!;
+    const mercury = solar.planets.find((p) => p.id === 'mercury')!;
+    const mars = solar.planets.find((p) => p.id === 'mars')!;
+
+    for (const body of [mercury, mars]) {
+      const normal = getOrbitalPlaneNormal(body);
+      expect(Math.hypot(normal.x, normal.y, normal.z)).toBeCloseTo(1.0, 6);
+
+      // Every sampled point on the inclined elliptical orbit lies strictly in the normal plane
+      const testDays = [0, 17.5, 44.2, 81.9, 133.7, 320.4];
+      for (const day of testDays) {
+        const kState = computeKeplerianState(body, day, solar.starMassSolar);
+        const dot = kState.x * normal.x + kState.y * normal.y + kState.z * normal.z;
+        expect(Math.abs(dot)).toBeLessThan(1e-4);
+
+        // Inverse Keplerian projection recovers the exact mean anomaly M0 + (2π/P)*day (mod 2π)
+        const recoveredM = worldPointToOrbitMeanAnomalyRad(body, kState.x, kState.y, kState.z);
+        const expectedM =
+          ((((body.meanAnomalyEpochDeg * Math.PI) / 180 +
+            (day / body.orbitalPeriodDays) * Math.PI * 2) %
+            (Math.PI * 2)) +
+            Math.PI * 2) %
+          (Math.PI * 2);
+        const angularDiff = Math.abs(
+          normalizeSignedDegrees(((recoveredM - expectedM) * 180) / Math.PI)
+        );
+        expect(angularDiff).toBeLessThan(0.15);
+      }
+
+      // evalOrbitPointAtTrueAnomaly stays on the inclined orbital plane for all true anomalies
+      const pt = { x: 0, y: 0, z: 0 };
+      for (let deg = 0; deg < 360; deg += 45) {
+        evalOrbitPointAtTrueAnomaly(body, (deg * Math.PI) / 180, pt);
+        const dot = pt.x * normal.x + pt.y * normal.y + pt.z * normal.z;
+        expect(Math.abs(dot)).toBeLessThan(1e-4);
+      }
+    }
+  });
+
+  it('applies grab-anchored incremental phase dragging, magnetic zero snap, and exact epoch day shifts', () => {
+    const solar = STAR_SYSTEMS.find((s) => s.id === 'solar')!;
+    const earth = solar.planets.find((p) => p.id === 'earth')!;
+
+    expect(normalizePositiveDegrees(-30)).toBeCloseTo(330, 6);
+    expect(normalizeSignedDegrees(270)).toBeCloseTo(-90, 6);
+    expect(formatSignedPhaseDeg(0.02)).toBe('0.0°');
+    expect(formatSignedPhaseDeg(45.25)).toBe('+45.3°');
+    expect(formatSignedPhaseDeg(-12.4)).toBe('−12.4°');
+
+    // Grab-anchored delta wraps cleanly across the ±180° seam
+    const wrapped = computeDraggedPhaseOffsetDeg({
+      basePhaseOffsetDeg: 170,
+      dragStartMeanAnomalyRad: (350 * Math.PI) / 180,
+      dragCurrentMeanAnomalyRad: (20 * Math.PI) / 180,
+    });
+    expect(wrapped).toBeCloseTo(-160, 4);
+
+    // Magnetic zero snap returns exact 0° within ±0.4°
+    const snapped = computeDraggedPhaseOffsetDeg({
+      basePhaseOffsetDeg: 15,
+      dragStartMeanAnomalyRad: (100 * Math.PI) / 180,
+      dragCurrentMeanAnomalyRad: (85.2 * Math.PI) / 180,
+    });
+    expect(snapped).toBe(0);
+
+    // Phase-offset day conversion shifts Earth by a quarter orbit (90°) cleanly
+    const quarterDays = phaseOffsetDegToDays(earth.orbitalPeriodDays, 90);
+    expect(quarterDays).toBeCloseTo(earth.orbitalPeriodDays / 4, 6);
+    const baseState = computeKeplerianState(earth, 10, solar.starMassSolar);
+    const shiftedState = computeKeplerianState(earth, 10 + quarterDays, solar.starMassSolar);
+    const baseM = worldPointToOrbitMeanAnomalyRad(earth, baseState.x, baseState.y, baseState.z);
+    const shiftedM = worldPointToOrbitMeanAnomalyRad(
+      earth,
+      shiftedState.x,
+      shiftedState.y,
+      shiftedState.z
+    );
+    const deltaDeg = normalizeSignedDegrees(((shiftedM - baseM) * 180) / Math.PI);
+    expect(deltaDeg).toBeCloseTo(90, 1);
+  });
+});
+
+describe('Post-processing bloom & luminosity-class camera-angle dynamic lens flares', () => {
+  it('parses Morgan–Keenan / Yerkes luminosity classes accurately across supergiants, giants, subgiants, main sequence, and compact dwarfs', () => {
+    expect(parseYerkesLuminosityClass('B8Ia', 120000)).toBe('Ia');
+    expect(parseYerkesLuminosityClass('M1-2Ia-ab', 90000)).toBe('Ia');
+    expect(parseYerkesLuminosityClass('O9Ib', 45000)).toBe('Ib');
+    expect(parseYerkesLuminosityClass('G2II', 850)).toBe('II');
+    expect(parseYerkesLuminosityClass('K5III', 439)).toBe('III');
+    expect(parseYerkesLuminosityClass('B1III-IV', 20500)).toBe('III');
+    expect(parseYerkesLuminosityClass('G8III + G0III', 156)).toBe('III');
+    expect(parseYerkesLuminosityClass('B8IVn', 316)).toBe('IV');
+    expect(parseYerkesLuminosityClass('F5IV-V', 6.93)).toBe('IV');
+    expect(parseYerkesLuminosityClass('G2V Yellow Dwarf', 1.0)).toBe('V');
+    expect(parseYerkesLuminosityClass('M8V Ultra-Cool Dwarf', 0.000553)).toBe('V');
+    expect(parseYerkesLuminosityClass('sdM2', 0.01)).toBe('VI');
+    expect(parseYerkesLuminosityClass('DA2', 0.026)).toBe('VII');
+
+    // Optical bloom & flare profiles scale monotonically from White Dwarf -> M8V -> Sol G2V -> Giant III -> Supergiant Ia
+    const supergiant = computeLuminosityClassOpticalProfile('B8Ia', 120000);
+    const giant = computeLuminosityClassOpticalProfile('K5III', 439);
+    const subgiant = computeLuminosityClassOpticalProfile('F5IV-V', 6.93);
+    const sol = computeLuminosityClassOpticalProfile('G2V Yellow Dwarf', 1.0);
+    const trappist = computeLuminosityClassOpticalProfile('M8V Ultra-Cool Dwarf', 0.000553);
+    const whiteDwarf = computeLuminosityClassOpticalProfile('DA2', 0.026);
+
+    expect(supergiant.flareIntensityGain).toBeGreaterThan(giant.flareIntensityGain);
+    expect(giant.flareIntensityGain).toBeGreaterThan(subgiant.flareIntensityGain);
+    expect(subgiant.flareIntensityGain).toBeGreaterThan(sol.flareIntensityGain);
+    expect(sol.flareIntensityGain).toBeGreaterThan(trappist.flareIntensityGain);
+    expect(sol.bloomStrengthMult).toBeGreaterThan(whiteDwarf.bloomStrengthMult);
+    expect(supergiant.bloomRadius).toBeGreaterThan(sol.bloomRadius);
+    expect(supergiant.bloomThreshold).toBeLessThan(sol.bloomThreshold);
+    expect(giant.diffractionSpikeGain).toBeGreaterThan(trappist.diffractionSpikeGain);
+  });
+
+  it('modulates bloom and lens flare response dynamically by camera alignment, off-axis angle, apparent scale, and eclipse occlusion', () => {
+    const giantOptics = computeLuminosityClassOpticalProfile('B1III-IV', 20500);
+    const dwarfOptics = computeLuminosityClassOpticalProfile('M8V', 0.000553);
+
+    // Direct camera alignment produces stronger bloom & flare intensity than oblique angle
+    const directView = computeCameraAngleFlareResponse({
+      alignment: 0.98,
+      ndcX: 0.05,
+      ndcY: 0.02,
+      inFront: true,
+      angularRadiusRad: 0.14,
+      elevationAbs: 0.1,
+      occlusionFactor: 1.0,
+      opticalProfile: giantOptics,
+      starGlowIntensity: 1.0,
+      sunIntensity: 1.0,
+    });
+    const obliqueView = computeCameraAngleFlareResponse({
+      alignment: 0.25,
+      ndcX: 0.62,
+      ndcY: 0.15,
+      inFront: true,
+      angularRadiusRad: 0.14,
+      elevationAbs: 0.1,
+      occlusionFactor: 1.0,
+      opticalProfile: giantOptics,
+      starGlowIntensity: 1.0,
+      sunIntensity: 1.0,
+    });
+    expect(directView.bloomStrength).toBeGreaterThan(obliqueView.bloomStrength);
+    expect(directView.flareBrightness).toBeGreaterThan(obliqueView.flareBrightness);
+    // Off-axis camera angle activates internal optical lens ghosts significantly more than dead-center
+    expect(obliqueView.ghostWeight).toBeGreaterThan(directView.ghostWeight * 2);
+
+    // Closer apparent angular scale amplifies flare scale & bloom radius for sense of scale
+    const closeView = computeCameraAngleFlareResponse({
+      alignment: 0.95,
+      ndcX: 0.15,
+      ndcY: 0.05,
+      inFront: true,
+      angularRadiusRad: 0.32,
+      elevationAbs: 0.1,
+      occlusionFactor: 1.0,
+      opticalProfile: giantOptics,
+      starGlowIntensity: 1.0,
+      sunIntensity: 1.0,
+    });
+    const farView = computeCameraAngleFlareResponse({
+      alignment: 0.95,
+      ndcX: 0.15,
+      ndcY: 0.05,
+      inFront: true,
+      angularRadiusRad: 0.03,
+      elevationAbs: 0.1,
+      occlusionFactor: 1.0,
+      opticalProfile: giantOptics,
+      starGlowIntensity: 1.0,
+      sunIntensity: 1.0,
+    });
+    expect(closeView.flareScale).toBeGreaterThan(farView.flareScale);
+    expect(closeView.bloomRadius).toBeGreaterThan(farView.bloomRadius);
+
+    // Giant luminosity class outshines ultra-cool M8V dwarf under identical camera framing
+    const dwarfSameView = computeCameraAngleFlareResponse({
+      alignment: 0.95,
+      ndcX: 0.15,
+      ndcY: 0.05,
+      inFront: true,
+      angularRadiusRad: 0.14,
+      elevationAbs: 0.1,
+      occlusionFactor: 1.0,
+      opticalProfile: dwarfOptics,
+      starGlowIntensity: 1.0,
+      sunIntensity: 1.0,
+    });
+    expect(directView.flareBrightness).toBeGreaterThan(dwarfSameView.flareBrightness);
+
+    // Full planetary eclipse suppresses flare cleanly
+    const eclipsed = computeCameraAngleFlareResponse({
+      alignment: 0.98,
+      ndcX: 0.0,
+      ndcY: 0.0,
+      inFront: true,
+      angularRadiusRad: 0.14,
+      elevationAbs: 0.1,
+      occlusionFactor: 0.0,
+      opticalProfile: giantOptics,
+      starGlowIntensity: 1.0,
+      sunIntensity: 1.0,
+    });
+    expect(eclipsed.flareBrightness).toBe(0);
+
+    // Multi-star post-processing ShaderPass initializes 8 emitter slots and updates cleanly
+    const flarePass = buildStellarLensFlarePass();
+    expect(MAX_FLARE_STARS).toBe(8);
+    expect(() =>
+      flarePass.update({
+        enabled: true,
+        aspect: 16 / 9,
+        texelWidth: 1 / 1280,
+        texelHeight: 1 / 720,
+        timeSec: 1.25,
+        hdrConvolutionGain: 0.85,
+        hdrStreakThreshold: 0.82,
+        emitters: [
+          {
+            uvX: 0.5,
+            uvY: 0.5,
+            brightness: directView.flareBrightness,
+            flareScale: directView.flareScale,
+            diffractionWeight: directView.diffractionWeight,
+            anamorphicWeight: directView.anamorphicWeight,
+            ghostWeight: directView.ghostWeight,
+            chromaticDispersion: directView.chromaticDispersion,
+            angleRoll: 0.4,
+            alignment: 0.98,
+            eclipticFactor: directView.eclipticFactor,
+            isPrimary: 1.0,
+            coreHex: '#fff5d6',
+            flareHex: '#fbbf24',
+          },
+        ],
+        emitterCount: 1,
+      })
+    ).not.toThrow();
+    expect(flarePass.pass.uniforms.uStarCount.value).toBe(1);
+    flarePass.dispose();
+  });
+});
+
+describe('Live Exoplanet Transit Photometry & Multi-Planet Light Curve', () => {
+  it('locates exact mid-transit epochs and computes physical limb-darkened flux drops', () => {
+    const hd189733 = STAR_SYSTEMS.find((s) => s.id === 'hd189733')!;
+    const hdPlanet = hd189733.planets[0];
+    const trappist = STAR_SYSTEMS.find((s) => s.id === 'trappist1')!;
+    const trappistB = trappist.planets[0];
+    const earth = solarSystem.planets.find((p) => p.id === 'earth')!;
+
+    for (const [sys, planet] of [
+      [hd189733, hdPlanet],
+      [trappist, trappistB],
+      [solarSystem, earth],
+    ] as const) {
+      const midTransit = findNextTransitEpoch(sys, planet, 0);
+      expect(midTransit).toBeGreaterThanOrEqual(0);
+      expect(midTransit).toBeLessThanOrEqual(planet.orbitalPeriodDays * 1.1);
+
+      const atMid = evaluatePlanetTransitAtEpoch(planet, sys.star, sys.starMassSolar, midTransit);
+      expect(atMid.isTransiting).toBe(true);
+      expect(atMid.fluxDrop).toBeGreaterThan(0);
+      expect(atMid.flux).toBeLessThan(1);
+      expect(atMid.flux).toBeCloseTo(1 - atMid.fluxDrop, 8);
+    }
+
+    // HD 189733 b produces a canonical ~2.4%-3.0% Hot Jupiter transit dip at mid-transit
+    const hdMid = findNextTransitEpoch(hd189733, hdPlanet, 0);
+    const hdSnapAtMid = evaluateSystemPhotometryAtEpoch(hd189733, hdMid);
+    expect(hdSnapAtMid.activeTransits.length).toBe(1);
+    expect(hdSnapAtMid.totalDropFraction).toBeGreaterThan(0.02);
+    expect(hdSnapAtMid.totalDropFraction).toBeLessThan(0.035);
+    expect(hdSnapAtMid.combinedFlux).toBeCloseTo(1 - hdSnapAtMid.totalDropFraction, 8);
+
+    // Half an orbit later the planet is behind the star with baseline flux = 1.0
+    const hdSnapOff = evaluateSystemPhotometryAtEpoch(
+      hd189733,
+      hdMid + hdPlanet.orbitalPeriodDays * 0.5
+    );
+    expect(hdSnapOff.activeTransits.length).toBe(0);
+    expect(hdSnapOff.combinedFlux).toBe(1);
+
+    // Planet isolation filter excludes disabled planets cleanly
+    const filteredSnap = evaluateSystemPhotometryAtEpoch(hd189733, hdMid, new Set());
+    expect(filteredSnap.combinedFlux).toBe(1);
+    expect(filteredSnap.activeTransits.length).toBe(0);
+
+    expect(formatTransitDepthPpm(0.0241)).toBe('24,100 ppm');
+    expect(formatTransitDepthPpm(0.000084)).toBe('84 ppm');
+  });
+
+  it('builds non-aliased adaptive multi-planet light-curve windows with ordered samples and synthetic scatter', () => {
+    const trappist = STAR_SYSTEMS.find((s) => s.id === 'trappist1')!;
+    const trappistSpan = getDefaultPhotometryWindowDays(trappist);
+    const solarSpan = getDefaultPhotometryWindowDays(solarSystem);
+
+    expect(trappistSpan).toBeGreaterThan(1);
+    expect(trappistSpan).toBeLessThan(15);
+    expect(solarSpan).toBeGreaterThan(100);
+
+    const window = computeSystemLightCurveWindow(trappist, 0, trappistSpan, null, 140);
+
+    expect(window.samples.length).toBeGreaterThan(140);
+    expect(window.events.length).toBeGreaterThanOrEqual(2);
+    expect(window.minFlux).toBeLessThan(0.996);
+    expect(window.maxDropFraction).toBeGreaterThan(0.004);
+
+    // Samples must be strictly non-decreasing in time with finite clean & noisy flux
+    for (let i = 1; i < window.samples.length; i++) {
+      expect(window.samples[i].simDays).toBeGreaterThanOrEqual(window.samples[i - 1].simDays);
+      expect(Number.isFinite(window.samples[i].flux)).toBe(true);
+      expect(Number.isFinite(window.samples[i].noisyFlux)).toBe(true);
+      expect(Math.abs(window.samples[i].noisyFlux - window.samples[i].flux)).toBeLessThan(0.01);
+    }
+
+    // Every detected transit event should lie within the window and have positive depth
+    for (const ev of window.events) {
+      expect(ev.simDays).toBeGreaterThanOrEqual(window.startSimDays - 0.5);
+      expect(ev.simDays).toBeLessThanOrEqual(window.endSimDays + 0.5);
+      expect(ev.depthFraction).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe('Lagrange Point Path CR3BP mission trajectory & stability regions', () => {
+  it('solves exact CR3BP L1–L5 equilibria, Jacobi ordering, and Routh L4/L5 stability criterion', () => {
+    const muSunEarth = 1 / (332_946.0487 + 1);
+    const pts = solveCr3bpLagrangePoints(muSunEarth);
+
+    // Sun–Earth L1/L2 lie ~0.010 AU sunward / anti-sunward from Earth (x = 1)
+    expect(1 - pts.l1.x).toBeCloseTo(0.00997, 4);
+    expect(pts.l2.x - 1).toBeCloseTo(0.01004, 4);
+    expect(pts.l3.x).toBeCloseTo(-1.0, 4);
+    expect(pts.l4.x).toBeCloseTo(0.5, 6);
+    expect(pts.l4.z).toBeCloseTo(Math.sqrt(3) * 0.5, 6);
+    expect(pts.l5.z).toBeCloseTo(-Math.sqrt(3) * 0.5, 6);
+
+    // Strict CR3BP Jacobi constant hierarchy: C(L1) > C(L2) > C(L3) > C(L4/L5)
+    expect(pts.jacobi.l1).toBeGreaterThan(pts.jacobi.l2);
+    expect(pts.jacobi.l2).toBeGreaterThan(pts.jacobi.l3);
+    expect(pts.jacobi.l3).toBeGreaterThan(pts.jacobi.l45);
+    expect(pts.isL4L5Stable).toBe(true);
+
+    // Routh stability limit switches to unstable above mu_crit ≈ 0.03852
+    expect(ROUTH_CRITICAL_MASS_RATIO).toBeCloseTo(0.0385209, 6);
+    expect(solveCr3bpLagrangePoints(0.05).isL4L5Stable).toBe(false);
+
+    // Potential at L1 is a true radial stationary point (dOmega/dx ≈ 0)
+    const eps = 1e-6;
+    const dOmega =
+      (computeCr3bpEffectivePotential(pts.baryX.l1 + eps, 0, muSunEarth) -
+        computeCr3bpEffectivePotential(pts.baryX.l1 - eps, 0, muSunEarth)) /
+      (2 * eps);
+    expect(Math.abs(dOmega)).toBeLessThan(1e-5);
+  });
+
+  it('generates RK4 invariant manifolds, 3D Halo orbits, Tadpole wells, Horseshoe corridor, and updates Three.js overlay cleanly', () => {
+    const geom = computeLagrangePathGeometry(0.014);
+
+    expect(geom.stableManifolds.length).toBe(4);
+    expect(geom.unstableManifolds.length).toBe(4);
+    expect(geom.haloOrbits.length).toBe(2);
+    expect(geom.tadpolePaths.length).toBe(4);
+    expect(geom.stableRegions.length).toBe(3); // L4 basin, L5 basin, Horseshoe zone
+    expect(geom.unstableZones.length).toBe(3); // L1, L2, L3 saddle zones
+    expect(geom.horseshoePath.points.length).toBeGreaterThan(40);
+
+    // 3D Halo orbits exhibit genuine out-of-plane vertical amplitude (y != 0)
+    for (const halo of geom.haloOrbits) {
+      const maxAbsY = halo.points.reduce((m, p) => Math.max(m, Math.abs(p.y)), 0);
+      expect(maxAbsY).toBeGreaterThan(0.02);
+    }
+
+    // Physical mission telemetry matches real Sun–Earth L1/L2 (~1.49M–1.50M km)
+    const earth = pickLagrangePathTargetPlanet(solarSystem, null)!;
+    expect(earth.id).toBe('earth');
+    const telemetry = computeLagrangePathTelemetry(solarSystem, earth);
+    expect(telemetry.l1DistanceKm).toBeGreaterThan(1.4e6);
+    expect(telemetry.l1DistanceKm).toBeLessThan(1.55e6);
+    expect(telemetry.isL4L5Stable).toBe(true);
+    expect(formatLagrangeDistanceKm(telemetry.l1DistanceKm)).toMatch(/M km$/);
+    expect(formatMassRatioScientific(telemetry.muPhys)).toMatch(/×10⁻/);
+
+    // Three.js overlay builds, updates across filter modes, and disposes cleanly
+    const overlay = buildLagrangePathOverlay();
+    expect(() =>
+      overlay.update({
+        configKey: 'solar:earth',
+        muPhys: telemetry.muPhys,
+        visualHillRatio: 0.17,
+        planetPos: { x: 21, y: 0, z: 0 },
+        planetAheadPos: { x: 20.99, y: 0, z: 0.4 },
+        filterMode: 'all',
+        elapsedSec: 1.5,
+      })
+    ).not.toThrow();
+    expect(() =>
+      overlay.update({
+        configKey: 'solar:earth',
+        muPhys: telemetry.muPhys,
+        visualHillRatio: 0.17,
+        planetPos: { x: 21, y: 0, z: 0 },
+        planetAheadPos: { x: 20.99, y: 0, z: 0.4 },
+        filterMode: 'manifolds',
+        elapsedSec: 2.0,
+        reducedMotion: true,
+      })
+    ).not.toThrow();
+    expect(() => overlay.dispose()).not.toThrow();
+  });
+
+  it('computes subtle staggered pulsing envelopes for L1–L5 markers with reduced-motion fallback', () => {
+    const p0 = computeLagrangeMarkerPulse(0.2, 0, 'saddle', false);
+    const p1 = computeLagrangeMarkerPulse(1.3, 0, 'saddle', false);
+    const pL4 = computeLagrangeMarkerPulse(0.2, 3, 'stable', false);
+    const reducedA = computeLagrangeMarkerPulse(0.2, 0, 'saddle', true);
+    const reducedB = computeLagrangeMarkerPulse(1.9, 3, 'stable', true);
+
+    // Bounded, calm subtle pulsation ranges
+    for (const s of [p0, p1, pL4]) {
+      expect(s.coreScale).toBeGreaterThanOrEqual(0.93);
+      expect(s.coreScale).toBeLessThanOrEqual(1.2);
+      expect(s.reticleScale).toBeGreaterThanOrEqual(0.95);
+      expect(s.reticleScale).toBeLessThanOrEqual(1.12);
+      expect(s.reticleOpacity).toBeGreaterThanOrEqual(0.7);
+      expect(s.reticleOpacity).toBeLessThanOrEqual(1.0);
+      expect(s.echoScale).toBeGreaterThanOrEqual(1.0);
+      expect(s.echoScale).toBeLessThanOrEqual(2.3);
+      expect(s.echoOpacity).toBeGreaterThanOrEqual(0);
+      expect(s.echoOpacity).toBeLessThanOrEqual(0.45);
+    }
+
+    // Smooth variation over time and organic phase stagger between points
+    expect(Math.abs(p0.coreScale - p1.coreScale)).toBeGreaterThan(0.02);
+    expect(Math.abs(p0.reticleOpacity - pL4.reticleOpacity)).toBeGreaterThan(0.005);
+
+    // Reduced-motion mode holds steady, calm static values across timestamps
+    expect(reducedA).toEqual(reducedB);
+    expect(reducedA.reticleScale).toBe(1.0);
+  });
+
+  it('computes 3D ghost spacecraft maneuver trajectories, burn nodes, Δv/ToF telemetry, and updates overlay cleanly for L1–L5', () => {
+    const muVis = 0.014;
+    for (const targetId of LAGRANGE_TARGET_IDS) {
+      const plan = computeGhostManeuverGeometry(muVis, targetId, 0.036, 72);
+      expect(plan.targetId).toBe(targetId);
+      expect(plan.points.length).toBe(73);
+      expect(plan.burns.length).toBe(3);
+      expect(plan.burns.map((b) => b.id)).toEqual(['departure', 'midcourse', 'insertion']);
+
+      for (const pt of plan.points) {
+        expect(Number.isFinite(pt.x)).toBe(true);
+        expect(Number.isFinite(pt.y)).toBe(true);
+        expect(Number.isFinite(pt.z)).toBe(true);
+      }
+
+      // Trajectory departs outside the secondary body's visual center (1, 0, 0)
+      const start = plan.points[0];
+      const distFromM2 = Math.hypot(start.x - 1, start.y, start.z);
+      expect(distFromM2).toBeGreaterThan(0.02);
+
+      // Trajectory terminates exactly at the planned target point
+      const end = plan.points[plan.points.length - 1];
+      expect(end.x).toBeCloseTo(plan.targetPoint.x, 5);
+      expect(end.y).toBeCloseTo(plan.targetPoint.y, 5);
+      expect(end.z).toBeCloseTo(plan.targetPoint.z, 5);
+    }
+
+    // Physical mission telemetry for Earth -> L1..L5 preserves expected energy & cruise ordering
+    const earth = solarSystem.planets.find((p) => p.id === 'earth')!;
+    const tL1 = computeGhostManeuverTelemetry(solarSystem, earth, 'L1');
+    const tL2 = computeGhostManeuverTelemetry(solarSystem, earth, 'L2');
+    const tL3 = computeGhostManeuverTelemetry(solarSystem, earth, 'L3');
+    const tL4 = computeGhostManeuverTelemetry(solarSystem, earth, 'L4');
+    const tL5 = computeGhostManeuverTelemetry(solarSystem, earth, 'L5');
+
+    // Earth -> L2 takes ~29–30 days and costs ~125 m/s post-escape
+    expect(tL2.tofDays).toBeGreaterThan(25);
+    expect(tL2.tofDays).toBeLessThan(35);
+    expect(tL2.totalDeltaVKmS).toBeGreaterThan(0.08);
+    expect(tL2.totalDeltaVKmS).toBeLessThan(0.25);
+
+    // Opposite-side L3 > Trojan L4/L5 > collinear L1/L2 in Δv and cruise duration
+    expect(tL3.totalDeltaVKmS).toBeGreaterThan(tL4.totalDeltaVKmS);
+    expect(tL4.totalDeltaVKmS).toBeGreaterThan(tL2.totalDeltaVKmS);
+    expect(tL5.totalDeltaVKmS).toBeGreaterThan(tL1.totalDeltaVKmS);
+    expect(tL3.tofDays).toBeGreaterThan(tL4.tofDays);
+    expect(tL4.tofDays).toBeGreaterThan(tL2.tofDays);
+
+    // Compact formatters
+    expect(formatManeuverDeltaV(0.128)).toBe('128 m/s');
+    expect(formatManeuverDeltaV(3.28)).toBe('3.28 km/s');
+    expect(formatManeuverTofDays(1.2)).toBe('28.8 h');
+    expect(formatManeuverTofDays(29.6)).toBe('30 d');
+    expect(formatManeuverTofDays(210)).toBe('6.9 mo');
+    expect(formatManeuverTofDays(820)).toBe('2.25 yr');
+
+    // Three.js overlay handles switching targets (L2 -> L4 -> null) and reduced motion cleanly
+    const overlay = buildLagrangePathOverlay();
+    const baseInput = {
+      configKey: 'solar:earth',
+      muPhys: 3e-6,
+      visualHillRatio: 0.17,
+      planetPos: { x: 21, y: 0, z: 0 },
+      planetAheadPos: { x: 20.99, y: 0, z: 0.4 },
+      filterMode: 'all' as const,
+      planetVisualRadiusNorm: 0.04,
+    };
+
+    expect(() =>
+      overlay.update({ ...baseInput, elapsedSec: 1.2, selectedTargetId: 'L2', reducedMotion: false })
+    ).not.toThrow();
+    expect(() =>
+      overlay.update({ ...baseInput, elapsedSec: 2.4, selectedTargetId: 'L4', reducedMotion: false })
+    ).not.toThrow();
+    expect(() =>
+      overlay.update({ ...baseInput, elapsedSec: 3.1, selectedTargetId: 'L3', reducedMotion: true })
+    ).not.toThrow();
+    expect(() =>
+      overlay.update({ ...baseInput, elapsedSec: 3.8, selectedTargetId: null, reducedMotion: false })
+    ).not.toThrow();
+    expect(() => overlay.dispose()).not.toThrow();
+  });
+
+  it('computes accurate hover tooltip stability type, distance from primary body, and exposes world marker snapshots', () => {
+    const earth = solarSystem.planets.find((p) => p.id === 'earth')!;
+
+    const l1 = computeLagrangePointTooltipData(solarSystem, earth, 'L1', 1.0);
+    const l2 = computeLagrangePointTooltipData(solarSystem, earth, 'L2', 1.0);
+    const l3 = computeLagrangePointTooltipData(solarSystem, earth, 'L3', 1.0);
+    const l4 = computeLagrangePointTooltipData(solarSystem, earth, 'L4', 1.0);
+    const l5 = computeLagrangePointTooltipData(solarSystem, earth, 'L5', 1.0);
+
+    // Collinear L1–L3 are Unstable; Trojan L4/L5 are Stable for Sun–Earth
+    expect(l1.stabilityType).toBe('Unstable');
+    expect(l2.stabilityType).toBe('Unstable');
+    expect(l3.stabilityType).toBe('Unstable');
+    expect(l4.stabilityType).toBe('Stable');
+    expect(l5.stabilityType).toBe('Stable');
+
+    // Distance from primary (Sun): L1 < 1.00 AU < L2, while L3/L4/L5 sit at ~1.00 AU
+    expect(l1.distanceFromPrimaryAU).toBeCloseTo(0.99, 3);
+    expect(l2.distanceFromPrimaryAU).toBeCloseTo(1.01, 3);
+    expect(l3.distanceFromPrimaryAU).toBeCloseTo(1.0, 4);
+    expect(l4.distanceFromPrimaryAU).toBeCloseTo(1.0, 6);
+    expect(l5.distanceFromPrimaryAU).toBeCloseTo(1.0, 6);
+    expect(l1.distanceFromPrimaryKm).toBeLessThan(l4.distanceFromPrimaryKm);
+    expect(l2.distanceFromPrimaryKm).toBeGreaterThan(l4.distanceFromPrimaryKm);
+
+    // Formatters preserve clear distinction across scales
+    expect(formatPrimaryDistanceAU(l1.distanceFromPrimaryAU)).toBe('0.9900 AU');
+    expect(formatPrimaryDistanceAU(l2.distanceFromPrimaryAU)).toBe('1.0100 AU');
+    expect(formatPrimaryDistanceAU(30.069)).toBe('30.069 AU');
+    expect(formatPrimaryDistanceKm(148_100_000)).toBe('148.10M km');
+    expect(formatPrimaryDistanceKm(4_500_000_000)).toBe('4.50B km');
+
+    // Lagrange path overlay exposes finite world positions & respects filter visibility + hover highlight
+    const overlay = buildLagrangePathOverlay();
+    overlay.update({
+      configKey: 'solar:earth',
+      muPhys: 3e-6,
+      visualHillRatio: 0.17,
+      planetPos: { x: 20, y: 0, z: 0 },
+      planetAheadPos: { x: 19.99, y: 0, z: 0.4 },
+      filterMode: 'manifolds',
+      elapsedSec: 1.0,
+      hoveredMarkerId: 'L2',
+    });
+
+    const snapL2 = overlay.markerSnapshots.find((s) => s.id === 'L2')!;
+    const snapL4 = overlay.markerSnapshots.find((s) => s.id === 'L4')!;
+    expect(snapL2.visible).toBe(true);
+    expect(snapL4.visible).toBe(false); // hidden under 'manifolds' filter
+    expect(snapL2.position.x).toBeGreaterThan(20); // anti-solar beyond planet
+    expect(Number.isFinite(snapL2.position.z)).toBe(true);
+    overlay.dispose();
+  });
+
+  it('computes ghost path time-to-arrival from current orbital velocity and simulated time scale, and populates world ghost samples', () => {
+    const earth = solarSystem.planets.find((p) => p.id === 'earth')!;
+    const mercury = solarSystem.planets.find((p) => p.id === 'mercury')!;
+
+    // Earth -> L2 at 1 d/s vs 10 d/s scales real-time arrival duration inversely by 10x
+    const at1ds = computeGhostPathArrivalTelemetry({
+      system: solarSystem,
+      planet: earth,
+      targetId: 'L2',
+      currentOrbitalVelocityKmS: 29.78,
+      timeScaleDaysPerSec: 1,
+      isPlaying: true,
+      progress01: 0.4,
+    });
+    const at10ds = computeGhostPathArrivalTelemetry({
+      system: solarSystem,
+      planet: earth,
+      targetId: 'L2',
+      currentOrbitalVelocityKmS: 29.78,
+      timeScaleDaysPerSec: 10,
+      isPlaying: true,
+      progress01: 0.4,
+    });
+
+    expect(at1ds.missionTofDays).toBeGreaterThan(25);
+    expect(at1ds.missionTofDays).toBeLessThan(35);
+    expect(at1ds.simRealSecondsTotal).toBeCloseTo(at1ds.missionTofDays, 3);
+    expect(at10ds.simRealSecondsTotal).toBeCloseTo(at1ds.simRealSecondsTotal / 10, 4);
+    expect(at1ds.simRealSecondsRemaining).toBeCloseTo(at1ds.simRealSecondsTotal * 0.6, 4);
+    expect(at1ds.remainingMissionDays).toBeCloseTo(at1ds.missionTofDays * 0.6, 4);
+
+    // Eccentric orbit velocity responsiveness: Mercury at perihelion (~59 km/s) arrives faster than at aphelion (~38.9 km/s)
+    const mercPeri = computeGhostPathArrivalTelemetry({
+      system: solarSystem,
+      planet: mercury,
+      targetId: 'L4',
+      currentOrbitalVelocityKmS: 58.98,
+      timeScaleDaysPerSec: 1,
+      isPlaying: true,
+      progress01: 0,
+    });
+    const mercApo = computeGhostPathArrivalTelemetry({
+      system: solarSystem,
+      planet: mercury,
+      targetId: 'L4',
+      currentOrbitalVelocityKmS: 38.86,
+      timeScaleDaysPerSec: 1,
+      isPlaying: true,
+      progress01: 0,
+    });
+    expect(mercPeri.missionTofDays).toBeLessThan(mercApo.missionTofDays);
+    expect(mercPeri.simRealSecondsTotal).toBeLessThan(mercApo.simRealSecondsTotal);
+
+    // Formatters
+    expect(formatSimRealDurationSec(0.02)).toBe('<0.1 s');
+    expect(formatSimRealDurationSec(29.6)).toBe('29.6 s');
+    expect(formatSimRealDurationSec(125)).toBe('2m 05s');
+    expect(formatSimRealDurationSec(3720)).toBe('1h 02m');
+    expect(formatSimTimeScaleRate(1)).toBe('1 d/s');
+    expect(formatSimTimeScaleRate(0.25)).toBe('0.25 d/s');
+    expect(formatSimTimeScaleRate(3650)).toBe('10.0 yr/s');
+
+    // Overlay ghostSnapshot exposes valid finite world points & progress when ghost target is active
+    const overlay = buildLagrangePathOverlay();
+    overlay.update({
+      configKey: 'solar:earth',
+      muPhys: 3e-6,
+      visualHillRatio: 0.17,
+      planetPos: { x: 20, y: 0, z: 0 },
+      planetAheadPos: { x: 19.99, y: 0, z: 0.4 },
+      filterMode: 'all',
+      elapsedSec: 2.2,
+      selectedTargetId: 'L2',
+      hoveredGhostPath: true,
+    });
+    expect(overlay.ghostSnapshot.active).toBe(true);
+    expect(overlay.ghostSnapshot.targetId).toBe('L2');
+    expect(overlay.ghostSnapshot.sampleCount).toBeGreaterThan(10);
+    expect(overlay.ghostSnapshot.progress01).toBeGreaterThanOrEqual(0);
+    expect(overlay.ghostSnapshot.progress01).toBeLessThanOrEqual(1);
+    for (let i = 0; i < overlay.ghostSnapshot.sampleCount; i++) {
+      const p = overlay.ghostSnapshot.worldPoints[i];
+      expect(Number.isFinite(p.x)).toBe(true);
+      expect(Number.isFinite(p.y)).toBe(true);
+      expect(Number.isFinite(p.z)).toBe(true);
+    }
+    overlay.dispose();
+  });
+
+  it('builds RFC 4180 maneuver trajectory CSV and clean filenames for external flight analysis', () => {
+    const solarSystem = STAR_SYSTEMS.find((s) => s.id === 'solar')!;
+    const earth = solarSystem.planets.find((p) => p.id === 'earth')!;
+
+    expect(buildLagrangeManeuverCsvFilename('solar', 'earth', 'L2')).toBe(
+      'solar-earth-to-l2-trajectory.csv'
+    );
+    expect(buildLagrangeManeuverCsvFilename('TRAPPIST-1', 'trappist-1e', 'L4')).toBe(
+      'trappist-1-trappist-1e-to-l4-trajectory.csv'
+    );
+
+    const segments = 48;
+    const csv = buildLagrangeManeuverTrajectoryCsv({
+      system: solarSystem,
+      planet: earth,
+      targetId: 'L2',
+      instantaneousSeparationAU: 1.0,
+      currentOrbitalVelocityKmS: 29.78,
+      timeScaleDaysPerSec: 2,
+      isPlaying: true,
+      segments,
+    });
+
+    const lines = csv.split('\n');
+    // Header + (segments + 1) data rows
+    expect(lines.length).toBe(segments + 2);
+
+    const headers = lines[0].split(',');
+    expect(headers.length).toBe(26);
+    expect(headers[0]).toBe('step');
+    expect(headers[5]).toBe('phase_event');
+    expect(headers[15]).toBe('dist_primary_au');
+    expect(headers[18]).toBe('rel_transfer_speed_kms');
+    expect(headers[19]).toBe('burn_delta_v_kms');
+    expect(headers[23]).toBe('target_lagrange_point');
+    expect(headers[24]).toBe('stability_type');
+
+    const firstRow = lines[1].split(',');
+    const midRow = lines[1 + Math.floor((segments + 1) * 0.5)].split(',');
+    const lastRow = lines[lines.length - 1].split(',');
+
+    expect(firstRow[0]).toBe('0');
+    expect(firstRow[5]).toBe('Departure Burn');
+    expect(Number(firstRow[19])).toBeGreaterThan(0);
+    expect(midRow[5]).toBe('Mid-Course Correction');
+    expect(Number(midRow[19])).toBeGreaterThan(0);
+    expect(lastRow[0]).toBe(String(segments));
+    expect(lastRow[5]).toBe('L2 Insertion');
+    expect(Number(lastRow[19])).toBeGreaterThan(0);
+    expect(lastRow[23]).toBe('L2');
+    expect(lastRow[24]).toBe('Unstable');
+
+    // Numeric integrity across all trajectory samples
+    for (let i = 1; i < lines.length; i++) {
+      const cols = lines[i].split(',');
+      expect(cols.length).toBe(26);
+      const distPrimaryAU = Number(cols[15]);
+      const relSpeedKmS = Number(cols[18]);
+      expect(Number.isFinite(distPrimaryAU)).toBe(true);
+      expect(distPrimaryAU).toBeGreaterThan(0.5);
+      expect(Number.isFinite(relSpeedKmS)).toBe(true);
+      expect(relSpeedKmS).toBeGreaterThan(0);
+    }
+
+    // RFC 4180 quoting for names containing commas
+    const commaSys = { ...solarSystem, name: 'Solar, Local' };
+    const quotedCsv = buildLagrangeManeuverTrajectoryCsv({
+      system: commaSys,
+      planet: earth,
+      targetId: 'L4',
+      segments: 8,
+    });
+    expect(quotedCsv).toContain('"Solar, Local"');
+    expect(quotedCsv).toContain(',L4,Stable,');
+  });
+
+  it('animates ghost trajectory shimmer forward toward the Lagrange point and syncs shader uniforms', () => {
+    const shortSpec = computeGhostPathShimmerSpec(0.14, 'L2');
+    const longSpec = computeGhostPathShimmerSpec(1.25, 'L4');
+    expect(shortSpec.shimmerWaveCount).toBeLessThan(longSpec.shimmerWaveCount);
+    expect(shortSpec.dashPeriod).toBeLessThan(longSpec.dashPeriod);
+    expect(shortSpec.haloRadiusNorm).toBeGreaterThan(0);
+
+    // Find the peak progress u at t = 0 and verify it advances forward (higher u) at t = 0.25s
+    const findPeakU = (elapsedSec: number) => {
+      let bestU = 0;
+      let bestVal = -1;
+      for (let i = 0; i <= 200; i++) {
+        const u = i / 200;
+        const sample = evaluateGhostPathShimmer({
+          progress01: u,
+          arcDistNorm: u * 0.2,
+          totalArcLenNorm: 0.2,
+          targetId: 'L2',
+          elapsedSec,
+          probeProgress01: 0.99,
+        });
+        if (u < 0.55 && sample.shimmerPulse > bestVal) {
+          bestVal = sample.shimmerPulse;
+          bestU = u;
+        }
+      }
+      return bestU;
+    };
+    const peakT0 = findPeakU(0.0);
+    const peakT1 = findPeakU(0.25);
+    expect(peakT1).toBeGreaterThan(peakT0);
+
+    // Probe wake illuminates directly behind probeProgress01 more strongly than far away
+    const behindProbe = evaluateGhostPathShimmer({
+      progress01: 0.45,
+      arcDistNorm: 0.45,
+      totalArcLenNorm: 1.0,
+      targetId: 'L4',
+      elapsedSec: 1.0,
+      probeProgress01: 0.5,
+    });
+    const farAhead = evaluateGhostPathShimmer({
+      progress01: 0.85,
+      arcDistNorm: 0.85,
+      totalArcLenNorm: 1.0,
+      targetId: 'L4',
+      elapsedSec: 1.0,
+      probeProgress01: 0.5,
+    });
+    expect(behindProbe.probeWake).toBeGreaterThan(0.5);
+    expect(farAhead.probeWake).toBe(0);
+
+    // Reduced motion freezes time-based animation cleanly
+    const rmA = evaluateGhostPathShimmer({
+      progress01: 0.4,
+      arcDistNorm: 0.4,
+      totalArcLenNorm: 1.0,
+      targetId: 'L2',
+      elapsedSec: 0.5,
+      probeProgress01: 0.52,
+      reducedMotion: true,
+    });
+    const rmB = evaluateGhostPathShimmer({
+      progress01: 0.4,
+      arcDistNorm: 0.4,
+      totalArcLenNorm: 1.0,
+      targetId: 'L2',
+      elapsedSec: 4.5,
+      probeProgress01: 0.52,
+      reducedMotion: true,
+    });
+    expect(rmA.dashMask).toBeCloseTo(rmB.dashMask, 6);
+    expect(rmA.shimmerPulse).toBeCloseTo(rmB.shimmerPulse, 6);
+
+    // Overlay builds ShaderMaterials for the ghost travel line & shimmer conduit and updates uTime
+    const overlay = buildLagrangePathOverlay();
+    overlay.update({
+      configKey: 'solar:earth',
+      muPhys: 3e-6,
+      visualHillRatio: 0.17,
+      planetPos: { x: 20, y: 0, z: 0 },
+      planetAheadPos: { x: 19.99, y: 0, z: 0.4 },
+      filterMode: 'all',
+      elapsedSec: 3.75,
+      selectedTargetId: 'L2',
+      hoveredGhostPath: true,
+    });
+    let shaderCount = 0;
+    overlay.root.traverse((obj) => {
+      const mat = (obj as { material?: { isShaderMaterial?: boolean; uniforms?: Record<string, { value: number }> } }).material;
+      if (mat?.isShaderMaterial && mat.uniforms?.uTime) {
+        shaderCount += 1;
+        expect(mat.uniforms.uTime.value).toBeCloseTo(3.75, 5);
+        expect(mat.uniforms.uHover.value).toBe(1);
+        expect(mat.uniforms.uReducedMotion.value).toBe(0);
+      }
+    });
+    expect(shaderCount).toBe(3);
+    overlay.dispose();
+  });
+
+  it('computes directional departure thrust vector orientation, magnitude scaling, and world snapshot', () => {
+    const solarSystem = STAR_SYSTEMS.find((s) => s.id === 'solar')!;
+    const earth = solarSystem.planets.find((p) => p.id === 'earth')!;
+
+    const l1Geom = computeGhostManeuverGeometry(0.014, 'L1', 0.032, 64);
+    const l2Geom = computeGhostManeuverGeometry(0.014, 'L2', 0.032, 64);
+    const l4Geom = computeGhostManeuverGeometry(0.014, 'L4', 0.032, 64);
+    const l3Geom = computeGhostManeuverGeometry(0.014, 'L3', 0.032, 64);
+
+    const l1Tele = computeGhostManeuverTelemetry(solarSystem, earth, 'L1');
+    const l2Tele = computeGhostManeuverTelemetry(solarSystem, earth, 'L2');
+    const l4Tele = computeGhostManeuverTelemetry(solarSystem, earth, 'L4');
+    const l3Tele = computeGhostManeuverTelemetry(solarSystem, earth, 'L3');
+
+    const vL1 = computeDepartureThrustVector({
+      points: l1Geom.points,
+      targetId: 'L1',
+      departureDeltaVKmS: l1Tele.departureDeltaVKmS,
+    });
+    const vL2 = computeDepartureThrustVector({
+      points: l2Geom.points,
+      targetId: 'L2',
+      departureDeltaVKmS: l2Tele.departureDeltaVKmS,
+    });
+    const vL4 = computeDepartureThrustVector({
+      points: l4Geom.points,
+      targetId: 'L4',
+      departureDeltaVKmS: l4Tele.departureDeltaVKmS,
+    });
+    const vL3 = computeDepartureThrustVector({
+      points: l3Geom.points,
+      targetId: 'L3',
+      departureDeltaVKmS: l3Tele.departureDeltaVKmS,
+    });
+
+    // Unit-length 3D direction vectors
+    for (const v of [vL1, vL2, vL4, vL3]) {
+      const mag = Math.hypot(v.direction.x, v.direction.y, v.direction.z);
+      expect(mag).toBeCloseTo(1, 5);
+      expect(v.orientationLabel.length).toBeGreaterThan(2);
+    }
+
+    // L1 departs sunward (radial < 0) while L2 departs anti-solar (radial > 0)
+    expect(vL1.rtn.radial).toBeLessThan(0);
+    expect(vL2.rtn.radial).toBeGreaterThan(0);
+
+    // Visual vector magnitude scales monotonically with departure Δv (L2 < L4 < L3)
+    expect(vL2.visualLengthNorm).toBeLessThan(vL4.visualLengthNorm);
+    expect(vL4.visualLengthNorm).toBeLessThan(vL3.visualLengthNorm);
+    expect(vL2.magnitudeTier).toBe('Low-Energy');
+    expect(vL4.magnitudeTier).toBe('Moderate');
+    expect(vL3.magnitudeTier).toBe('High-Impulse');
+    expect(vL3.tickCount).toBeGreaterThanOrEqual(vL2.tickCount);
+
+    // Azimuth formatting
+    expect(formatThrustAzimuth(0)).toBe('0°');
+    expect(formatThrustAzimuth(42.4)).toBe('+42°');
+    expect(formatThrustAzimuth(-118.6)).toBe('-119°');
+
+    // Three.js overlay builds directional thrust group and exposes finite world origin & tip
+    const overlay = buildLagrangePathOverlay();
+    overlay.update({
+      configKey: 'solar:earth',
+      muPhys: 3e-6,
+      visualHillRatio: 0.17,
+      planetPos: { x: 20, y: 0, z: 0 },
+      planetAheadPos: { x: 19.99, y: 0, z: 0.4 },
+      filterMode: 'all',
+      elapsedSec: 1.5,
+      selectedTargetId: 'L2',
+      departureDeltaVKmS: l2Tele.departureDeltaVKmS,
+    });
+
+    expect(overlay.thrustVectorSnapshot.active).toBe(true);
+    expect(overlay.thrustVectorSnapshot.targetId).toBe('L2');
+    expect(overlay.thrustVectorSnapshot.departureDeltaVKmS).toBeCloseTo(
+      l2Tele.departureDeltaVKmS,
+      5
+    );
+    const worldLen = overlay.thrustVectorSnapshot.tipWorld.distanceTo(
+      overlay.thrustVectorSnapshot.originWorld
+    );
+    expect(worldLen).toBeCloseTo(overlay.thrustVectorSnapshot.visualLengthNorm * 20, 3);
+    expect(overlay.root.getObjectByName('ghost-departure-thrust-L2')).toBeTruthy();
+
+    // Clearing selectedTargetId deactivates thrust vector snapshot cleanly
+    overlay.update({
+      configKey: 'solar:earth',
+      muPhys: 3e-6,
+      visualHillRatio: 0.17,
+      planetPos: { x: 20, y: 0, z: 0 },
+      planetAheadPos: { x: 19.99, y: 0, z: 0.4 },
+      filterMode: 'all',
+      elapsedSec: 2.0,
+      selectedTargetId: null,
+    });
+    expect(overlay.thrustVectorSnapshot.active).toBe(false);
+    overlay.dispose();
+  });
+
+  it('computes gravity-assist flyby selection, delta-v reduction, slingshot geometry, CSV export, and 3D encounter overlay', () => {
+    const solarSystem = STAR_SYSTEMS.find((s) => s.id === 'solar')!;
+    const earth = solarSystem.planets.find((p) => p.id === 'earth')!;
+
+    // Earth -> L2 picks its secondary moon; Earth -> L4 picks inner neighbor Venus; Earth -> L5 picks outer neighbor Mars
+    const l2AssistBody = pickGravityAssistBody(solarSystem, earth, 'L2');
+    expect(l2AssistBody.kind).toBe('moon');
+    expect(l2AssistBody.name).toBe('Luna');
+
+    const l4AssistBody = pickGravityAssistBody(solarSystem, earth, 'L4');
+    expect(l4AssistBody.kind).toBe('planet');
+    expect(l4AssistBody.id).toBe('venus');
+
+    const l5AssistBody = pickGravityAssistBody(solarSystem, earth, 'L5');
+    expect(l5AssistBody.kind).toBe('planet');
+    expect(l5AssistBody.id).toBe('mars');
+
+    // Gravity assist strictly reduces propellant Δv while modestly extending Time of Flight
+    const l2Ga = computeGravityAssistTelemetry(solarSystem, earth, 'L2');
+    const l4Ga = computeGravityAssistTelemetry(solarSystem, earth, 'L4');
+    for (const ga of [l2Ga, l4Ga]) {
+      expect(ga.assistedTotalDeltaVKmS).toBeLessThan(ga.directTotalDeltaVKmS);
+      expect(ga.assistedDepartureDeltaVKmS).toBeLessThan(ga.directDepartureDeltaVKmS);
+      expect(ga.deltaVSavedKmS).toBeGreaterThan(0);
+      expect(ga.deltaVSavedPct).toBeGreaterThan(10);
+      expect(ga.deltaVSavedPct).toBeLessThan(50);
+      expect(ga.assistedTofDays).toBeGreaterThan(ga.directTofDays);
+      expect(ga.deflectionAngleDeg).toBeGreaterThan(10);
+      expect(ga.flybySpeedGainKmS).toBeGreaterThan(0);
+    }
+
+    // Arrival telemetry honors gravityAssistEnabled
+    const arrivalDirect = computeGhostPathArrivalTelemetry({
+      system: solarSystem,
+      planet: earth,
+      targetId: 'L2',
+      timeScaleDaysPerSec: 10,
+      isPlaying: true,
+      progress01: 0.25,
+      gravityAssistEnabled: false,
+    });
+    const arrivalAssist = computeGhostPathArrivalTelemetry({
+      system: solarSystem,
+      planet: earth,
+      targetId: 'L2',
+      timeScaleDaysPerSec: 10,
+      isPlaying: true,
+      progress01: 0.25,
+      gravityAssistEnabled: true,
+    });
+    expect(arrivalAssist.totalDeltaVKmS).toBeLessThan(arrivalDirect.totalDeltaVKmS);
+    expect(arrivalAssist.missionTofDays).toBeGreaterThan(arrivalDirect.missionTofDays);
+    expect(arrivalAssist.maneuverLabel).toContain('Luna');
+
+    // Slingshot trajectory geometry passes smoothly through periapsis and carries direct comparison baseline
+    const slingshotGeom = computeGravityAssistManeuverGeometry({
+      muVisInput: 0.014,
+      targetId: 'L2',
+      assistBody: l2AssistBody,
+      departureRadiusNorm: 0.032,
+      segments: 80,
+    });
+    expect(slingshotGeom.points.length).toBeGreaterThan(60);
+    expect(slingshotGeom.directPoints.length).toBeGreaterThan(60);
+    const periPt = slingshotGeom.points[slingshotGeom.flybyIndex];
+    expect(periPt.x).toBeCloseTo(slingshotGeom.periapsisPos.x, 5);
+    expect(periPt.y).toBeCloseTo(slingshotGeom.periapsisPos.y, 5);
+    expect(periPt.z).toBeCloseTo(slingshotGeom.periapsisPos.z, 5);
+    const endPt = slingshotGeom.points[slingshotGeom.points.length - 1];
+    expect(endPt.x).toBeCloseTo(slingshotGeom.targetPoint.x, 5);
+    expect(endPt.z).toBeCloseTo(slingshotGeom.targetPoint.z, 5);
+    expect(
+      Math.hypot(slingshotGeom.boostDir.x, slingshotGeom.boostDir.y, slingshotGeom.boostDir.z)
+    ).toBeCloseTo(1, 5);
+
+    // CSV export with gravityAssistEnabled includes the slingshot flyby phase and lower Δv
+    const csvAssist = buildLagrangeManeuverTrajectoryCsv({
+      system: solarSystem,
+      planet: earth,
+      targetId: 'L2',
+      muVis: 0.014,
+      gravityAssistEnabled: true,
+    });
+    expect(csvAssist).toContain('Luna Gravity Assist');
+    expect(csvAssist).toContain('Luna Flyby');
+
+    // Three.js overlay builds encounter beacon, shortens departure thrust vector, and populates gravityAssistSnapshot
+    const overlay = buildLagrangePathOverlay();
+    overlay.update({
+      configKey: 'solar:earth',
+      muPhys: 3e-6,
+      visualHillRatio: 0.17,
+      planetPos: { x: 20, y: 0, z: 0 },
+      planetAheadPos: { x: 19.99, y: 0, z: 0.4 },
+      filterMode: 'all',
+      elapsedSec: 1.0,
+      selectedTargetId: 'L2',
+      departureDeltaVKmS: l2Ga.directDepartureDeltaVKmS,
+      gravityAssistEnabled: false,
+      gravityAssistTelemetry: null,
+    });
+    const directVecLen = overlay.thrustVectorSnapshot.visualLengthNorm;
+    expect(overlay.gravityAssistSnapshot.active).toBe(false);
+
+    overlay.update({
+      configKey: 'solar:earth',
+      muPhys: 3e-6,
+      visualHillRatio: 0.17,
+      planetPos: { x: 20, y: 0, z: 0 },
+      planetAheadPos: { x: 19.99, y: 0, z: 0.4 },
+      filterMode: 'all',
+      elapsedSec: 2.0,
+      selectedTargetId: 'L2',
+      departureDeltaVKmS: l2Ga.assistedDepartureDeltaVKmS,
+      gravityAssistEnabled: true,
+      gravityAssistTelemetry: l2Ga,
+    });
+    expect(overlay.gravityAssistSnapshot.active).toBe(true);
+    expect(overlay.gravityAssistSnapshot.assistBodyName).toBe('Luna');
+    expect(overlay.gravityAssistSnapshot.deltaVSavedPct).toBeCloseTo(l2Ga.deltaVSavedPct, 4);
+    expect(overlay.thrustVectorSnapshot.visualLengthNorm).toBeLessThan(directVecLen);
+    expect(overlay.root.getObjectByName(`ghost-gravity-assist-${l2AssistBody.id}`)).toBeTruthy();
+
+    // Toggling off clears gravityAssistSnapshot cleanly
+    overlay.update({
+      configKey: 'solar:earth',
+      muPhys: 3e-6,
+      visualHillRatio: 0.17,
+      planetPos: { x: 20, y: 0, z: 0 },
+      planetAheadPos: { x: 19.99, y: 0, z: 0.4 },
+      filterMode: 'all',
+      elapsedSec: 2.5,
+      selectedTargetId: 'L2',
+      departureDeltaVKmS: l2Ga.directDepartureDeltaVKmS,
+      gravityAssistEnabled: false,
+      gravityAssistTelemetry: null,
+    });
+    expect(overlay.gravityAssistSnapshot.active).toBe(false);
+    overlay.dispose();
+  });
+
+  it('automatically detects bodies inside the ghost path buffer zone and highlights them in 3D', () => {
+    // Buffer radius scales cleanly by target class
+    const l2Buf = computeGhostPathBufferRadiusNorm('L2', 0.014);
+    const l4Buf = computeGhostPathBufferRadiusNorm('L4', 0.014);
+    expect(l2Buf).toBeGreaterThan(0.05);
+    expect(l2Buf).toBeLessThanOrEqual(0.115);
+    expect(l4Buf).toBeGreaterThanOrEqual(l2Buf);
+
+    // Build a straight reference ghost path segment from (20, 0, 0) to (24, 0, 0) with rScene = 20
+    const pathPts = [
+      { x: 20, y: 0, z: 0 },
+      { x: 22, y: 0, z: 0 },
+      { x: 24, y: 0, z: 0 },
+    ];
+    const bufferNorm = 0.1; // bufferRadiusScene = 2.0
+    const evalResult = evaluateGhostPathBufferProximity({
+      pathWorldPoints: pathPts,
+      candidates: [
+        // Departure body should be excluded
+        {
+          id: 'earth',
+          name: 'Earth',
+          kind: 'planet',
+          colorHex: '#3b82f6',
+          visualRadius: 0.6,
+          scenePos: { x: 20, y: 0, z: 0 },
+        },
+        // Moon grazing right inside the corridor -> Critical
+        {
+          id: 'earth:luna',
+          name: 'Luna',
+          kind: 'moon',
+          parentPlanetId: 'earth',
+          colorHex: '#cbd5e1',
+          visualRadius: 0.25,
+          scenePos: { x: 21.5, y: 0, z: 0.55 }, // clearance = 0.30 -> intrusion = 0.85 (critical)
+        },
+        // Neighboring planet inside mid-buffer -> Caution
+        {
+          id: 'venus',
+          name: 'Venus',
+          kind: 'planet',
+          colorHex: '#f59e0b',
+          visualRadius: 0.5,
+          scenePos: { x: 22.8, y: 0, z: 1.6 }, // clearance = 1.1 -> intrusion = 0.45 (caution)
+        },
+        // Outer body well outside buffer -> ignored
+        {
+          id: 'jupiter',
+          name: 'Jupiter',
+          kind: 'planet',
+          colorHex: '#d97706',
+          visualRadius: 1.2,
+          scenePos: { x: 50, y: 0, z: 30 },
+        },
+      ],
+      excludeBodyId: 'earth',
+      bufferRadiusNorm: bufferNorm,
+      rScene: 20,
+      separationAU: 1.0,
+    });
+
+    expect(evalResult.bufferRadiusScene).toBeCloseTo(2.0, 5);
+    expect(evalResult.alerts.length).toBe(2);
+    expect(evalResult.highestSeverity).toBe('critical');
+    expect(evalResult.alerts[0].bodyName).toBe('Luna');
+    expect(evalResult.alerts[0].severity).toBe('critical');
+    expect(evalResult.alerts[0].closestPathPoint.x).toBeCloseTo(21.5, 4);
+    expect(evalResult.alerts[0].closestPathPoint.z).toBeCloseTo(0, 4);
+    expect(evalResult.alerts[0].clearanceKm).toBeGreaterThan(0);
+
+    expect(evalResult.alerts[1].bodyName).toBe('Venus');
+    expect(evalResult.alerts[1].severity).toBe('caution');
+
+    expect(formatBufferClearanceKm(450)).toBe('450 km');
+    expect(formatBufferClearanceKm(384_400)).toBe('384k km');
+    expect(formatBufferClearanceKm(2_500_000)).toBe('2.50M km');
+
+    // Three.js overlay automatically builds buffer corridor, highlights intruding bodies, and clears cleanly
+    const overlay = buildLagrangePathOverlay();
+    overlay.update({
+      configKey: 'solar:earth',
+      muPhys: 3e-6,
+      visualHillRatio: 0.17,
+      planetPos: { x: 20, y: 0, z: 0 },
+      planetAheadPos: { x: 19.99, y: 0, z: 0.4 },
+      filterMode: 'all',
+      elapsedSec: 1.2,
+      selectedTargetId: 'L2',
+      proximityCandidates: [
+        {
+          id: 'earth:luna',
+          name: 'Luna',
+          kind: 'moon',
+          parentPlanetId: 'earth',
+          colorHex: '#cbd5e1',
+          visualRadius: 0.25,
+          scenePos: { x: 21.8, y: 0, z: 0.25 },
+        },
+      ],
+      excludeBodyId: 'earth',
+      separationAU: 1.0,
+    });
+
+    expect(overlay.root.getObjectByName('ghost-buffer-corridor')).toBeTruthy();
+    expect(overlay.root.getObjectByName('ghost-collision-proximity-alerts')).toBeTruthy();
+    expect(overlay.proximitySnapshot.active).toBe(true);
+    expect(overlay.proximitySnapshot.alertCount).toBe(1);
+    expect(overlay.proximitySnapshot.alerts[0].bodyName).toBe('Luna');
+    expect(overlay.root.getObjectByName('ghost-proximity-alert-0')?.visible).toBe(true);
+    expect(overlay.root.getObjectByName('ghost-proximity-alert-1')?.visible).toBe(false);
+
+    // Moving body far away clears alerts and hides pooled 3D alert rigs automatically
+    overlay.update({
+      configKey: 'solar:earth',
+      muPhys: 3e-6,
+      visualHillRatio: 0.17,
+      planetPos: { x: 20, y: 0, z: 0 },
+      planetAheadPos: { x: 19.99, y: 0, z: 0.4 },
+      filterMode: 'all',
+      elapsedSec: 1.8,
+      selectedTargetId: 'L2',
+      proximityCandidates: [
+        {
+          id: 'earth:luna',
+          name: 'Luna',
+          kind: 'moon',
+          parentPlanetId: 'earth',
+          colorHex: '#cbd5e1',
+          visualRadius: 0.25,
+          scenePos: { x: 80, y: 0, z: 80 },
+        },
+      ],
+      excludeBodyId: 'earth',
+      separationAU: 1.0,
+    });
+    expect(overlay.proximitySnapshot.alertCount).toBe(0);
+    expect(overlay.proximitySnapshot.highestSeverity).toBeNull();
+    expect(overlay.root.getObjectByName('ghost-proximity-alert-0')?.visible).toBe(false);
+    overlay.dispose();
+  });
+});
+
+
+
+
 

@@ -5,6 +5,7 @@ import {
   SunEarthLagrangeId,
   SunEarthLagrangePointMeta,
 } from '../data/sunEarthLagrange';
+import { computeLagrangeMarkerPulse } from '../data/lagrangePath';
 
 export interface BuiltSunEarthLagrangeMarker {
   meta: SunEarthLagrangePointMeta;
@@ -22,7 +23,10 @@ export interface BuiltSunEarthLagrangeOverlay {
     lunaOrbitRadiusScene: number,
     cameraPos: THREE.Vector3,
     selectedId: SunEarthLagrangeId | null,
-    elapsedSec: number
+    elapsedSec: number,
+    pulseHighlight?: boolean,
+    reducedMotion?: boolean,
+    hoveredId?: SunEarthLagrangeId | null
   ) => boolean;
 }
 
@@ -237,7 +241,10 @@ export function buildSunEarthLagrangeOverlay(): BuiltSunEarthLagrangeOverlay {
     lunaOrbitRadiusScene: number,
     cameraPos: THREE.Vector3,
     selectedId: SunEarthLagrangeId | null,
-    elapsedSec: number
+    elapsedSec: number,
+    pulseHighlight = false,
+    reducedMotion = false,
+    hoveredId: SunEarthLagrangeId | null = null
   ): boolean => {
     const ok = computeSunEarthLagrangePositions(
       earthPos,
@@ -259,13 +266,31 @@ export function buildSunEarthLagrangeOverlay(): BuiltSunEarthLagrangeOverlay {
       m.sprite.position.copy(m.position);
       const dCam = Math.max(2, cameraPos.distanceTo(m.position));
       const isSelected = selectedId === m.meta.id;
+      const isHovered = hoveredId === m.meta.id;
       const baseScale = THREE.MathUtils.clamp(dCam * 0.036, 0.85, 3.2);
-      const gentleBreath = isSelected ? 1.24 + 0.05 * Math.sin(elapsedSec * 3.0) : 1.0;
+      const pulse = pulseHighlight
+        ? computeLagrangeMarkerPulse(elapsedSec, i, m.meta.stability, reducedMotion)
+        : null;
+      const gentleBreath = isHovered
+        ? 1.32
+        : isSelected
+          ? 1.24 + 0.05 * Math.sin(elapsedSec * 3.0)
+          : pulse
+            ? pulse.reticleScale
+            : 1.0;
       const s = baseScale * gentleBreath;
       m.sprite.scale.set(s, s, 1);
 
       const mat = m.sprite.material as THREE.SpriteMaterial;
-      mat.opacity = isSelected ? 0.98 : selectedId ? 0.56 : 0.84;
+      mat.opacity = isHovered
+        ? 1.0
+        : isSelected
+          ? 0.98
+          : selectedId
+            ? 0.56
+            : pulse
+              ? pulse.reticleOpacity
+              : 0.84;
     }
 
     // Collinear line: L3 -> Sun -> L1 -> Earth -> L2

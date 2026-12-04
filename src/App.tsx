@@ -4,14 +4,31 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeftRight, BookOpen, Camera, Check, Eye, EyeOff, Keyboard, Network, Radar, Ruler } from 'lucide-react';
+import {
+  Activity,
+  ArrowLeftRight,
+  BookOpen,
+  Camera,
+  Check,
+  Eye,
+  EyeOff,
+  Keyboard,
+  Network,
+  Radar,
+  Ruler,
+  Search,
+  X,
+} from 'lucide-react';
 import { BottomControlDock } from './components/BottomControlDock';
 import { DiscoveryPanel } from './components/DiscoveryPanel';
 import { KeyboardShortcutsModal } from './components/KeyboardShortcutsModal';
+import { LightCurveModal } from './components/LightCurveModal';
 import { MoonPhasesPanel } from './components/MoonPhasesPanel';
 import { OrbitalEventTicker } from './components/OrbitalEventTicker';
 import { CameraViewMode, LiveBodyTelemetry, OrreryViewport } from './components/OrreryViewport';
 import { ParallaxPanel } from './components/ParallaxPanel';
+import { PeriodHistogramOverlay } from './components/PeriodHistogramOverlay';
+import { ResonanceNotificationPanel } from './components/ResonanceNotificationPanel';
 import { ScaleComparisonOverlay } from './components/ScaleComparisonOverlay';
 import { SolarSystemNotesModal } from './components/SolarSystemNotesModal';
 import { StarClusterPanel } from './components/StarClusterPanel';
@@ -48,7 +65,22 @@ import {
   saveRecentSearches,
 } from './data/recentSearches';
 import { STAR_SYSTEMS, StarSystemData } from './data/systems';
+import { detectSystemResonances } from './data/resonances';
+import {
+  ActiveResonanceNotification,
+  createResonanceNotificationTracker,
+  evaluateResonanceApproaches,
+  MAX_VISIBLE_RESONANCE_NOTIFICATIONS,
+  selectNewResonanceNotifications,
+} from './data/resonanceNotifications';
+import {
+  extractStarSpectralCode,
+  extractStarSpectralLetter,
+  filterStarSystems,
+  getSpectralCodeTextClass,
+} from './data/systemSearch';
 import { pickDefaultTidalFocusPlanet } from './data/tidalForces';
+import { getNextLightingEnvironmentPreset } from './data/lightingEnvironment';
 import { DEFAULT_WEBXR_STATUS, WebXrStatusSnapshot } from './three/webXrController';
 import {
   BooleanDisplaySettingKey,
@@ -109,10 +141,15 @@ function getDefaultTimeScaleForSystem(systemId: string): number {
 
 export default function App() {
   const [activeSystemId, setActiveSystemId] = useState<string>('solar');
+  const [systemSearchQuery, setSystemSearchQuery] = useState<string>('');
   const [focusedBodyId, setFocusedBodyId] = useState<string | null>(null);
   const [focusedMoonId, setFocusedMoonId] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState<boolean>(true);
   const [timeScaleDaysPerSec, setTimeScaleDaysPerSec] = useState<number>(5.0);
+  const filteredStarSystems = useMemo(
+    () => filterStarSystems(STAR_SYSTEMS, systemSearchQuery),
+    [systemSearchQuery]
+  );
   const [displaySettings, setDisplaySettings] = useState<OrreryDisplaySettings>(
     DEFAULT_DISPLAY_SETTINGS
   );
@@ -122,6 +159,7 @@ export default function App() {
   const [zenMode, setZenMode] = useState<boolean>(false);
   const [comparisonOpen, setComparisonOpen] = useState<boolean>(false);
   const [scaleComparisonOpen, setScaleComparisonOpen] = useState<boolean>(false);
+  const [lightCurveOpen, setLightCurveOpen] = useState<boolean>(false);
   const [notesOpen, setNotesOpen] = useState<boolean>(false);
   const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
   const [discoveryMode, setDiscoveryMode] = useState<boolean>(false);
@@ -170,10 +208,20 @@ export default function App() {
   const [isEditingDate, setIsEditingDate] = useState<boolean>(false);
   const [draftDate, setDraftDate] = useState<string>('');
   const [screenshotSaved, setScreenshotSaved] = useState<boolean>(false);
+  const [resonanceNotifications, setResonanceNotifications] = useState<
+    ActiveResonanceNotification[]
+  >([]);
+  const resonanceTrackerRef = useRef(createResonanceNotificationTracker());
+  const prevResonanceDaysRef = useRef<number | null>(null);
 
   const activeSystem: StarSystemData = useMemo(
     () => STAR_SYSTEMS.find((s) => s.id === activeSystemId) ?? STAR_SYSTEMS[0],
     [activeSystemId]
+  );
+
+  const activeSystemResonances = useMemo(
+    () => detectSystemResonances(activeSystem, 2.5),
+    [activeSystem]
   );
 
   const discoveryCatalog = useMemo(
@@ -238,6 +286,52 @@ export default function App() {
   const syncEclipsesForEpoch = useCallback((system: StarSystemData, simDays: number) => {
     eclipseHoldRef.current = null;
     setActiveEclipses(detectActiveEclipses(system, simDays));
+  }, []);
+
+  // Reset resonance notification state cleanly when switching star systems
+  useEffect(() => {
+    resonanceTrackerRef.current = createResonanceNotificationTracker();
+    prevResonanceDaysRef.current = null;
+    setResonanceNotifications([]);
+  }, [activeSystem.id]);
+
+  // Monitor approaching orbital resonance points in the currently viewed system
+  useEffect(() => {
+    if (activeSystemResonances.length === 0) {
+      prevResonanceDaysRef.current = displayDays;
+      return;
+    }
+
+    const prevDays = prevResonanceDaysRef.current;
+    prevResonanceDaysRef.current = displayDays;
+
+    // Ignore large manual epoch jumps for interval sign-crossing checks so single-point eval is used
+    const jumped =
+      prevDays !== null && Math.abs(displayDays - prevDays) > Math.max(45, Math.abs(timeScaleDaysPerSec) * 2.5);
+
+    const approaches = evaluateResonanceApproaches(activeSystem, displayDays, {
+      prevSimDays: prevDays !== null && !jumped ? prevDays : undefined,
+      timeDirection: timeScaleDaysPerSec < 0 ? -1 : 1,
+      resonances: activeSystemResonances,
+    });
+
+    const newlyTriggered = selectNewResonanceNotifications(
+      approaches,
+      resonanceTrackerRef.current,
+      performance.now()
+    );
+
+    if (newlyTriggered.length > 0 && !zenMode) {
+      setResonanceNotifications((prev) => {
+        const incomingKeys = new Set(newlyTriggered.map((n) => n.key));
+        const kept = prev.filter((item) => !incomingKeys.has(item.key));
+        return [...kept, ...newlyTriggered].slice(-MAX_VISIBLE_RESONANCE_NOTIFICATIONS);
+      });
+    }
+  }, [activeSystem, activeSystemResonances, displayDays, timeScaleDaysPerSec, zenMode]);
+
+  const handleDismissResonanceNotification = useCallback((toastId: string) => {
+    setResonanceNotifications((prev) => prev.filter((n) => n.toastId !== toastId));
   }, []);
 
   const handleSelectSystem = useCallback(
@@ -433,6 +527,22 @@ export default function App() {
     [activeSystem, syncEclipsesForEpoch]
   );
 
+  const handleSeekSimDays = useCallback(
+    (targetSimDays: number, autoPlay?: boolean) => {
+      if (!Number.isFinite(targetSimDays)) return;
+      simDaysRef.current = targetSimDays;
+      setDisplayDays(targetSimDays);
+      setEventAnchorDays(targetSimDays);
+      setIsEditingDate(false);
+      setResetTrailsSignal((n) => n + 1);
+      syncEclipsesForEpoch(activeSystem, targetSimDays);
+      if (autoPlay) {
+        setIsPlaying(true);
+      }
+    },
+    [activeSystem, syncEclipsesForEpoch]
+  );
+
   const handleSelectActiveEclipse = useCallback((eclipse: ActiveEclipseTelemetry) => {
     setFocusedBodyId(eclipse.planetId);
     setFocusedMoonId(null);
@@ -543,6 +653,7 @@ export default function App() {
       }
       setComparisonOpen(false);
       setNotesOpen(false);
+      setLightCurveOpen(false);
     },
     [activeSystemId, syncEclipsesForEpoch]
   );
@@ -583,6 +694,7 @@ export default function App() {
       setFocusSignal((n) => n + 1);
       setComparisonOpen(false);
       setNotesOpen(false);
+      setLightCurveOpen(false);
     },
     [activeSystemId, syncEclipsesForEpoch]
   );
@@ -657,6 +769,8 @@ export default function App() {
       if (e.key === 'Escape') {
         if (shortcutsOpen) {
           setShortcutsOpen(false);
+        } else if (lightCurveOpen) {
+          setLightCurveOpen(false);
         } else if (notesOpen) {
           setNotesOpen(false);
         } else if (comparisonOpen) {
@@ -673,6 +787,7 @@ export default function App() {
         e.preventDefault();
         setComparisonOpen(false);
         setNotesOpen(false);
+        setLightCurveOpen(false);
         setShortcutsOpen((o) => !o);
         return;
       }
@@ -680,6 +795,7 @@ export default function App() {
       if ((e.key === 'c' || e.key === 'C') && !e.shiftKey) {
         setShortcutsOpen(false);
         setNotesOpen(false);
+        setLightCurveOpen(false);
         setComparisonOpen((o) => !o);
         return;
       }
@@ -687,11 +803,21 @@ export default function App() {
       if (e.key === 'n' || e.key === 'N') {
         setShortcutsOpen(false);
         setComparisonOpen(false);
+        setLightCurveOpen(false);
         setNotesOpen((o) => !o);
         return;
       }
 
-      if (comparisonOpen || shortcutsOpen || notesOpen) return;
+      if (e.key === 'F' && e.shiftKey) {
+        e.preventDefault();
+        setShortcutsOpen(false);
+        setComparisonOpen(false);
+        setNotesOpen(false);
+        setLightCurveOpen((o) => !o);
+        return;
+      }
+
+      if (comparisonOpen || shortcutsOpen || notesOpen || lightCurveOpen) return;
 
       if (e.code === 'Space') {
         e.preventDefault();
@@ -733,23 +859,34 @@ export default function App() {
       } else if (e.key === 'v' || e.key === 'V') {
         const nextMode = viewOrder[(viewOrder.indexOf(cameraViewMode) + 1) % viewOrder.length];
         handleChangeCameraViewMode(nextMode);
-      } else if (e.key === 'o' || e.key === 'O') {
+      } else if (e.key === 'O' && e.shiftKey) {
+        handleToggleDisplaySetting('fadeOrbit');
+      } else if ((e.key === 'o' || e.key === 'O') && !e.shiftKey) {
         handleToggleDisplaySetting('showOrbits');
       } else if (e.key === 'T' && e.shiftKey) {
         handleToggleDisplaySetting('showTidalForces');
       } else if ((e.key === 't' || e.key === 'T') && !e.shiftKey) {
         handleToggleDisplaySetting('showTrails');
-      } else if (e.key === 'l' || e.key === 'L') {
+      } else if (e.key === 'L' && e.shiftKey) {
+        setDisplaySettings((prev) => ({
+          ...prev,
+          lightingEnvironment: getNextLightingEnvironmentPreset(prev.lightingEnvironment),
+        }));
+      } else if ((e.key === 'l' || e.key === 'L') && !e.shiftKey) {
         handleToggleDisplaySetting('showLabels');
       } else if (e.key === 'z' || e.key === 'Z') {
         handleToggleDisplaySetting('showHabitableZone');
       } else if (e.key === 'd' || e.key === 'D') {
         handleToggleDisplaySetting('showOrreryDial');
-      } else if (e.key === 'e' || e.key === 'E') {
+      } else if (e.key === 'E' && e.shiftKey) {
+        handleToggleDisplaySetting('showCircularOrbits');
+      } else if ((e.key === 'e' || e.key === 'E') && !e.shiftKey) {
         handleToggleDisplaySetting('showEclipticGrid');
-      } else if (e.key === 'f' || e.key === 'F') {
+      } else if ((e.key === 'f' || e.key === 'F') && !e.shiftKey) {
         handleToggleDisplaySetting('showGravityWell');
-      } else if (e.key === 'b' || e.key === 'B') {
+      } else if (e.key === 'B' && e.shiftKey) {
+        handleToggleDisplaySetting('showBloomLensFlares');
+      } else if ((e.key === 'b' || e.key === 'B') && !e.shiftKey) {
         handleToggleDisplaySetting('showHeliopause');
       } else if (e.key === 'k' || e.key === 'K') {
         handleToggleDisplaySetting('showHillSphere');
@@ -759,9 +896,13 @@ export default function App() {
         handleToggleDisplaySetting('showSunEarthLagrange');
       } else if ((e.key === 'g' || e.key === 'G') && !e.shiftKey) {
         handleToggleDisplaySetting('showLagrangePoints');
-      } else if (e.key === 'j' || e.key === 'J') {
+      } else if (e.key === 'J' && e.shiftKey) {
+        handleToggleDisplaySetting('showLagrangePath');
+      } else if ((e.key === 'j' || e.key === 'J') && !e.shiftKey) {
         handleToggleDisplaySetting('showLagrangeContours');
-      } else if (e.key === 'p' || e.key === 'P') {
+      } else if (e.key === 'P' && e.shiftKey) {
+        handleToggleDisplaySetting('showPeriodHistogram');
+      } else if ((e.key === 'p' || e.key === 'P') && !e.shiftKey) {
         handleToggleDisplaySetting('parallaxView');
       } else if (e.key === 'w' || e.key === 'W') {
         handleToggleDisplaySetting('showVelocityVectors');
@@ -819,6 +960,7 @@ export default function App() {
     handleToggleDiscoveryMode,
     handleToggleDisplaySetting,
     handleToggleStarClusterView,
+    lightCurveOpen,
     notesOpen,
     scaleComparisonOpen,
     shortcutsOpen,
@@ -879,8 +1021,12 @@ export default function App() {
 
           {/* Zone 3: Epoch Clock, Mode Toggles & HUD Visibility (horizontally scrollable on phones) */}
           <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2 min-w-0 overflow-x-auto orrery-scroll lg:overflow-visible lg:shrink-0 lg:order-3">
-          {!zenMode && (
-            <>
+            <div
+              aria-hidden={zenMode}
+              className={`flex items-center gap-1.5 sm:gap-2 shrink-0 zen-hud-layer ${
+                zenMode ? 'zen-hud-hidden zen-hud-offset-top' : 'zen-hud-visible'
+              }`}
+            >
               <label
                 htmlFor="epoch-date-picker"
                 title="Jump to a specific calendar date (UTC)"
@@ -968,6 +1114,22 @@ export default function App() {
 
               <button
                 type="button"
+                aria-pressed={lightCurveOpen}
+                onClick={() => setLightCurveOpen((o) => !o)}
+                title="Open Light Curve transit photometry modal (Shift+F)"
+                className={`flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60 ${
+                  lightCurveOpen
+                    ? 'border-cyan-400/65 bg-cyan-500/22 text-cyan-100'
+                    : 'border-slate-800/90 bg-[#0a0f1c]/92 text-cyan-300 hover:text-cyan-200 hover:border-cyan-500/45'
+                }`}
+              >
+                <Activity className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">Light Curve</span>
+                <span className="md:hidden">Flux</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setComparisonOpen(true)}
                 className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg border border-slate-800/90 bg-[#0a0f1c]/92 text-xs font-medium text-cyan-300 hover:text-cyan-200 hover:border-cyan-500/40 transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
@@ -984,8 +1146,7 @@ export default function App() {
                 <BookOpen className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Review Notes</span>
               </button>
-            </>
-          )}
+            </div>
 
           <button
             type="button"
@@ -1043,148 +1204,250 @@ export default function App() {
           </div>
         </div>
 
-        {/* Zone 2: Star System Switcher (Row 2 full-width scrollable on mobile/tablet, centered on desktop) */}
-        {!zenMode && (
-          <nav
-            aria-label="Star Systems"
-            className="pointer-events-auto flex items-center gap-1 p-1 rounded-lg border border-slate-800/90 bg-[#0a0f1c]/92 overflow-x-auto orrery-scroll w-full lg:w-auto lg:max-w-[44vw] lg:order-2"
-          >
-            {STAR_SYSTEMS.map((sys) => {
-              const isSelected = sys.id === activeSystem.id;
-              const summary = discoveryCatalog.systemSummaries.find(
-                (s) => s.system.id === sys.id
-              );
-              const matchCount = summary?.matchingCount ?? 0;
-              const hasMatches = matchCount > 0;
-              const navBtnClass = discoveryMode
-                ? isSelected
-                  ? hasMatches
-                    ? 'bg-emerald-500/25 text-emerald-100 border border-emerald-400/75'
-                    : 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/50'
-                  : hasMatches
-                    ? 'bg-emerald-500/12 text-emerald-200 border border-emerald-400/45 hover:bg-emerald-500/20 hover:text-white'
-                    : 'text-slate-400 border border-transparent opacity-40 hover:opacity-85 hover:text-slate-200 hover:bg-slate-800/60'
-                : isSelected
-                  ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/50'
-                  : 'text-slate-300 border border-transparent hover:text-white hover:bg-slate-800/70';
-              return (
-                <button
-                  key={sys.id}
-                  type="button"
-                  onClick={() => handleSelectSystem(sys.id)}
-                  title={
-                    discoveryMode
-                      ? hasMatches
-                        ? `${sys.name}: ${matchCount} habitable-zone candidate${matchCount === 1 ? '' : 's'} matching filter`
-                        : `${sys.name}: no candidates match current Discovery filter`
-                      : sys.name
+        {/* Zone 2: Star System Switcher Ribbon with Name & Spectral Class Filter */}
+        <nav
+          aria-label="Star Systems"
+          aria-hidden={zenMode}
+          className={`pointer-events-auto flex items-center gap-1.5 p-1 rounded-lg border border-slate-800/90 bg-[#0a0f1c]/92 w-full lg:w-auto lg:max-w-[50vw] lg:order-2 min-w-0 zen-hud-layer ${
+            zenMode ? 'zen-hud-hidden zen-hud-offset-top' : 'zen-hud-visible'
+          }`}
+        >
+            {/* Compact Pinned Search Input */}
+            <div className="flex items-center gap-1.5 px-2 py-1 rounded-md border border-slate-800/90 bg-slate-950/85 focus-within:border-cyan-400/65 focus-within:ring-1 focus-within:ring-cyan-400/25 w-[138px] sm:w-[158px] shrink-0 transition-colors">
+              <Search className="w-3 h-3 text-slate-400 shrink-0" aria-hidden="true" />
+              <input
+                type="text"
+                role="searchbox"
+                value={systemSearchQuery}
+                onChange={(e) => setSystemSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.stopPropagation();
+                    if (systemSearchQuery) {
+                      setSystemSearchQuery('');
+                    } else {
+                      e.currentTarget.blur();
+                    }
+                  } else if (e.key === 'Enter' && filteredStarSystems.length > 0) {
+                    e.preventDefault();
+                    handleSelectSystem(filteredStarSystems[0].id);
+                    e.currentTarget.blur();
                   }
-                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${navBtnClass}`}
-                >
-                  <span>{sys.shortLabel}</span>
-                  {discoveryMode && (
-                    <span
-                      className={`font-mono-tabular text-[10px] ${
-                        hasMatches ? 'text-emerald-300' : 'text-slate-500'
-                      }`}
+                }}
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="Name or class…"
+                aria-label="Filter star systems by name or spectral class"
+                title="Filter star systems by name or spectral class (e.g. TRAPPIST, G2V, M, K2V)"
+                className="bg-transparent text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none min-w-0 flex-1"
+              />
+              {systemSearchQuery.trim().length > 0 && (
+                <>
+                  <span
+                    aria-live="polite"
+                    className="font-mono-tabular text-[10px] text-slate-400 shrink-0 select-none"
+                  >
+                    {filteredStarSystems.length}/{STAR_SYSTEMS.length}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSystemSearchQuery('')}
+                    aria-label="Clear star system filter"
+                    title="Clear filter"
+                    className="p-0.5 rounded text-slate-400 hover:text-white transition-colors cursor-pointer shrink-0"
+                  >
+                    <X className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                </>
+              )}
+            </div>
+
+            <div className="h-4 w-px bg-slate-800/90 shrink-0" aria-hidden="true" />
+
+            {/* Scrollable Filtered Star System Tabs */}
+            <div className="flex items-center gap-1 overflow-x-auto orrery-scroll min-w-0 flex-1">
+              {filteredStarSystems.length === 0 ? (
+                <div className="flex items-center gap-2 px-2 py-1 text-[11px] text-slate-400 whitespace-nowrap shrink-0">
+                  <span>No matching systems</span>
+                  <button
+                    type="button"
+                    onClick={() => setSystemSearchQuery('')}
+                    className="text-cyan-300 hover:text-cyan-200 underline underline-offset-2 transition-colors cursor-pointer"
+                  >
+                    Reset
+                  </button>
+                </div>
+              ) : (
+                filteredStarSystems.map((sys) => {
+                  const isSelected = sys.id === activeSystem.id;
+                  const spectralCode = extractStarSpectralCode(sys);
+                  const spectralLetter = extractStarSpectralLetter(sys);
+                  const spectralColorClass = getSpectralCodeTextClass(spectralLetter);
+                  const summary = discoveryCatalog.systemSummaries.find(
+                    (s) => s.system.id === sys.id
+                  );
+                  const matchCount = summary?.matchingCount ?? 0;
+                  const hasMatches = matchCount > 0;
+                  const navBtnClass = discoveryMode
+                    ? isSelected
+                      ? hasMatches
+                        ? 'bg-emerald-500/25 text-emerald-100 border border-emerald-400/75'
+                        : 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/50'
+                      : hasMatches
+                        ? 'bg-emerald-500/12 text-emerald-200 border border-emerald-400/45 hover:bg-emerald-500/20 hover:text-white'
+                        : 'text-slate-400 border border-transparent opacity-40 hover:opacity-85 hover:text-slate-200 hover:bg-slate-800/60'
+                    : isSelected
+                      ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/50'
+                      : 'text-slate-300 border border-transparent hover:text-white hover:bg-slate-800/70';
+                  return (
+                    <button
+                      key={sys.id}
+                      type="button"
+                      onClick={() => handleSelectSystem(sys.id)}
+                      title={
+                        discoveryMode
+                          ? hasMatches
+                            ? `${sys.name} (${sys.star.spectralOrClass}): ${matchCount} habitable-zone candidate${matchCount === 1 ? '' : 's'} matching filter`
+                            : `${sys.name} (${sys.star.spectralOrClass}): no candidates match current Discovery filter`
+                          : `${sys.name} · ${sys.star.spectralOrClass}`
+                      }
+                      className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${navBtnClass}`}
                     >
-                      {matchCount}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+                      <span>{sys.shortLabel}</span>
+                      <span
+                        className={`font-mono-tabular text-[10px] font-normal ${
+                          isSelected ? 'text-cyan-300/90' : spectralColorClass
+                        }`}
+                      >
+                        {spectralCode}
+                      </span>
+                      {discoveryMode && (
+                        <span
+                          className={`font-mono-tabular text-[10px] ${
+                            hasMatches ? 'text-emerald-300' : 'text-slate-500'
+                          }`}
+                        >
+                          · {matchCount}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })
+              )}
+            </div>
           </nav>
-        )}
       </header>
 
       {/* Orbital Telemetry Card (Top-Left, Collapsible) */}
-      {!zenMode && (
-        <div className="pointer-events-none fixed top-[96px] lg:top-[60px] left-3 sm:left-6 z-20">
-          <TelemetryCard
-            system={activeSystem}
-            focusedBodyId={focusedBodyId}
-            focusedMoonId={focusedMoonId}
-            liveTelemetry={liveTelemetry}
-            lightTravelDelay={displaySettings.lightTravelDelay}
-            lightDelayScale={displaySettings.lightDelayScale}
-            onChangeLightDelayScale={(scale) =>
-              handleUpdateDisplaySettings({ lightDelayScale: scale })
-            }
-            onSelectBody={handleSelectBody}
-            onSelectMoon={handleSelectMoon}
-            onResetOverview={handleResetOverview}
-            onOpenCompare={() => setComparisonOpen(true)}
-            onOpenNotes={() => setNotesOpen(true)}
-          />
+      <div
+        aria-hidden={zenMode}
+        className={`pointer-events-none fixed top-[96px] lg:top-[60px] left-3 sm:left-6 z-20 zen-hud-layer ${
+          zenMode ? 'zen-hud-hidden zen-hud-offset-left' : 'zen-hud-visible'
+        }`}
+      >
+        <TelemetryCard
+          system={activeSystem}
+          focusedBodyId={focusedBodyId}
+          focusedMoonId={focusedMoonId}
+          liveTelemetry={liveTelemetry}
+          lightTravelDelay={displaySettings.lightTravelDelay}
+          lightDelayScale={displaySettings.lightDelayScale}
+          onChangeLightDelayScale={(scale) =>
+            handleUpdateDisplaySettings({ lightDelayScale: scale })
+          }
+          onSelectBody={handleSelectBody}
+          onSelectMoon={handleSelectMoon}
+          onResetOverview={handleResetOverview}
+          onOpenCompare={() => setComparisonOpen(true)}
+          onOpenNotes={() => setNotesOpen(true)}
+        />
+      </div>
+
+      {/* Top-Right Telemetry Stack: Period Histogram, Star Cluster View, Discovery Mode, Parallax Measurement & Moon Phases */}
+      {(displaySettings.showPeriodHistogram ||
+        displaySettings.starClusterView ||
+        discoveryMode ||
+        displaySettings.parallaxView ||
+        focusedPlanetWithMoons) && (
+        <div
+          aria-hidden={zenMode}
+          className={`pointer-events-none fixed top-[96px] lg:top-[60px] right-3 sm:right-6 z-20 flex flex-col items-end gap-2.5 max-h-[calc(100dvh-205px)] lg:max-h-[calc(100vh-235px)] zen-hud-layer ${
+            zenMode ? 'zen-hud-hidden zen-hud-offset-right' : 'zen-hud-visible'
+          }`}
+        >
+          {displaySettings.showPeriodHistogram && (
+            <PeriodHistogramOverlay
+              system={activeSystem}
+              focusedBodyId={focusedBodyId}
+              focusedMoonId={focusedMoonId}
+              onSelectBody={handleSelectBody}
+              onSelectMoon={handleSelectMoon}
+              onClose={() => handleUpdateDisplaySettings({ showPeriodHistogram: false })}
+            />
+          )}
+          {displaySettings.starClusterView && (
+            <StarClusterPanel
+              originSystemName={activeSystem.shortLabel}
+              allNodes={starClusterNodes}
+              filteredNodes={filteredStarClusterNodes}
+              selectedStarId={selectedClusterStarId}
+              filters={clusterFilters}
+              layerOptions={clusterLayerOptions}
+              onChangeFilters={setClusterFilters}
+              onChangeLayerOptions={handleUpdateClusterLayerOptions}
+              onSelectStar={setSelectedClusterStarId}
+              onAimAtStar={handleAimAtClusterStar}
+              onJumpToSystem={handleSelectSystem}
+              onClose={() => handleUpdateDisplaySettings({ starClusterView: false })}
+            />
+          )}
+          {discoveryMode && (
+            <DiscoveryPanel
+              catalog={discoveryCatalog}
+              filters={discoveryFilters}
+              activeSystemId={activeSystem.id}
+              focusedBodyId={focusedBodyId}
+              recentSearches={recentSearches}
+              onChangeFilters={setDiscoveryFilters}
+              onSelectSystem={handleSelectSystem}
+              onSelectCandidate={(sysId, bodyId) => handleInspectFromModal(sysId, bodyId)}
+              onSelectRecentSearch={handleSelectRecentSearch}
+              onRemoveRecentSearch={handleRemoveRecentSearch}
+              onClearRecentSearches={handleClearRecentSearches}
+              onClose={() => setDiscoveryMode(false)}
+            />
+          )}
+          {displaySettings.parallaxView && (
+            <ParallaxPanel
+              telemetry={parallaxTelemetry}
+              onHalfOrbitJump={handleHalfOrbitJump}
+              onClose={() => handleUpdateDisplaySettings({ parallaxView: false })}
+            />
+          )}
+          {focusedPlanetWithMoons && (
+            <MoonPhasesPanel
+              system={activeSystem}
+              planet={focusedPlanetWithMoons}
+              focusedMoonId={focusedMoonId}
+              simDays={displayDays}
+              isPlaying={isPlaying}
+              timeScaleDaysPerSec={timeScaleDaysPerSec}
+              activeEclipses={activeEclipses}
+              onSelectMoon={handleSelectMoon}
+              onSelectPlanet={(planetId) => handleSelectBody(planetId)}
+              onSetTimeScale={setTimeScaleDaysPerSec}
+            />
+          )}
         </div>
       )}
 
-      {/* Top-Right Telemetry Stack: Star Cluster View, Discovery Mode, Parallax Measurement & Moon Phases */}
-      {!zenMode &&
-        (displaySettings.starClusterView ||
-          discoveryMode ||
-          displaySettings.parallaxView ||
-          focusedPlanetWithMoons) && (
-          <div className="pointer-events-none fixed top-[96px] lg:top-[60px] right-3 sm:right-6 z-20 flex flex-col items-end gap-2.5 max-h-[calc(100dvh-205px)] lg:max-h-[calc(100vh-235px)]">
-            {displaySettings.starClusterView && (
-              <StarClusterPanel
-                originSystemName={activeSystem.shortLabel}
-                allNodes={starClusterNodes}
-                filteredNodes={filteredStarClusterNodes}
-                selectedStarId={selectedClusterStarId}
-                filters={clusterFilters}
-                layerOptions={clusterLayerOptions}
-                onChangeFilters={setClusterFilters}
-                onChangeLayerOptions={handleUpdateClusterLayerOptions}
-                onSelectStar={setSelectedClusterStarId}
-                onAimAtStar={handleAimAtClusterStar}
-                onJumpToSystem={handleSelectSystem}
-                onClose={() => handleUpdateDisplaySettings({ starClusterView: false })}
-              />
-            )}
-            {discoveryMode && (
-              <DiscoveryPanel
-                catalog={discoveryCatalog}
-                filters={discoveryFilters}
-                activeSystemId={activeSystem.id}
-                focusedBodyId={focusedBodyId}
-                recentSearches={recentSearches}
-                onChangeFilters={setDiscoveryFilters}
-                onSelectSystem={handleSelectSystem}
-                onSelectCandidate={(sysId, bodyId) => handleInspectFromModal(sysId, bodyId)}
-                onSelectRecentSearch={handleSelectRecentSearch}
-                onRemoveRecentSearch={handleRemoveRecentSearch}
-                onClearRecentSearches={handleClearRecentSearches}
-                onClose={() => setDiscoveryMode(false)}
-              />
-            )}
-            {displaySettings.parallaxView && (
-              <ParallaxPanel
-                telemetry={parallaxTelemetry}
-                onHalfOrbitJump={handleHalfOrbitJump}
-                onClose={() => handleUpdateDisplaySettings({ parallaxView: false })}
-              />
-            )}
-            {focusedPlanetWithMoons && (
-              <MoonPhasesPanel
-                system={activeSystem}
-                planet={focusedPlanetWithMoons}
-                focusedMoonId={focusedMoonId}
-                simDays={displayDays}
-                isPlaying={isPlaying}
-                timeScaleDaysPerSec={timeScaleDaysPerSec}
-                activeEclipses={activeEclipses}
-                onSelectMoon={handleSelectMoon}
-                onSelectPlanet={(planetId) => handleSelectBody(planetId)}
-                onSetTimeScale={setTimeScaleDaysPerSec}
-              />
-            )}
-          </div>
-        )}
-
       {/* Unified Collapsible Bottom Control Dock */}
-      {!zenMode && (
+      <div
+        aria-hidden={zenMode}
+        className={`pointer-events-none fixed inset-0 z-30 zen-hud-layer ${
+          zenMode ? 'zen-hud-hidden zen-hud-offset-bottom' : 'zen-hud-visible'
+        }`}
+      >
         <BottomControlDock
           system={activeSystem}
           systems={STAR_SYSTEMS}
@@ -1211,10 +1474,15 @@ export default function App() {
           onToggleVrMode={handleToggleVrMode}
           onDismissVrNotice={handleDismissVrNotice}
         />
-      )}
+      </div>
 
       {/* Persistent Bottom Orbital Events Timeline Ticker */}
-      {!zenMode && (
+      <div
+        aria-hidden={zenMode}
+        className={`pointer-events-none fixed inset-0 z-40 zen-hud-layer ${
+          zenMode ? 'zen-hud-hidden zen-hud-offset-bottom' : 'zen-hud-visible'
+        }`}
+      >
         <OrbitalEventTicker
           systemLabel={activeSystem.shortLabel}
           events={visibleUpcomingEvents}
@@ -1226,10 +1494,24 @@ export default function App() {
           onJumpToEvent={handleJumpToEvent}
           onSelectActiveEclipse={handleSelectActiveEclipse}
         />
-      )}
+      </div>
+
+      {/* Bottom-Right Orbital Resonance Approach Notification Stack */}
+      <ResonanceNotificationPanel
+        notifications={resonanceNotifications}
+        dockCollapsed={dockCollapsed}
+        zenMode={zenMode}
+        onDismiss={handleDismissResonanceNotification}
+        onFocusBody={handleSelectBody}
+      />
 
       {/* D3 Planetary Scale Comparison Floating Overlay */}
-      {!zenMode && (
+      <div
+        aria-hidden={zenMode}
+        className={`pointer-events-none fixed inset-0 z-30 zen-hud-layer ${
+          zenMode ? 'zen-hud-hidden zen-hud-offset-top' : 'zen-hud-visible'
+        }`}
+      >
         <ScaleComparisonOverlay
           isOpen={scaleComparisonOpen}
           activeSystemId={activeSystem.id}
@@ -1237,7 +1519,7 @@ export default function App() {
           onInspectBody={handleInspectFromScaleOverlay}
           onClose={() => setScaleComparisonOpen(false)}
         />
-      )}
+      </div>
 
       {/* Side-by-Side Planetary System Comparison Modal */}
       <SystemComparisonModal
@@ -1255,6 +1537,21 @@ export default function App() {
         onClose={() => setNotesOpen(false)}
         onFocusBody={handleInspectFromModal}
         onFocusMoon={handleInspectMoonFromModal}
+      />
+
+      {/* Live Exoplanet Transit Photometry Light Curve Modal */}
+      <LightCurveModal
+        isOpen={lightCurveOpen}
+        system={activeSystem}
+        systems={STAR_SYSTEMS}
+        focusedBodyId={focusedBodyId}
+        simDaysRef={simDaysRef}
+        isPlaying={isPlaying}
+        onTogglePlay={() => setIsPlaying((p) => !p)}
+        onSeekSimDays={handleSeekSimDays}
+        onSelectSystem={handleSelectSystem}
+        onFocusBody={handleInspectFromModal}
+        onClose={() => setLightCurveOpen(false)}
       />
 
       {/* Keyboard Shortcuts Reference Modal */}

@@ -1,4 +1,11 @@
 import * as THREE from 'three';
+import {
+  evalOrbitPointAtTrueAnomaly,
+  getOrbitalPlaneNormal,
+  projectWorldPointToOrbitalPlane,
+  worldPointToOrbitMeanAnomalyRad,
+} from '../data/orbitalPhasing';
+import { CelestialBodyData } from '../data/systems';
 import { BuiltPlanet, BuiltStar } from './celestialModels';
 
 export interface PickedCelestialTarget {
@@ -6,9 +13,21 @@ export interface PickedCelestialTarget {
   moonId?: string;
 }
 
+export interface PickedOrbitPathTarget {
+  bodyId: string;
+  meanAnomalyRad: number;
+  screenDistPx: number;
+}
+
 const _pickWorld = new THREE.Vector3();
 const _pickProj = new THREE.Vector3();
 const _pointerNdc = new THREE.Vector2();
+const _orbitPlaneNormal = new THREE.Vector3();
+const _orbitPlane = new THREE.Plane();
+const _orbitPlaneHit = new THREE.Vector3();
+const _orbitCurvePt = new THREE.Vector3();
+const _normalScratch = { x: 0, y: 1, z: 0 };
+const _curveScratch = { x: 0, y: 0, z: 0 };
 
 /**
  * Performs Layer-1 raycasting against proxy spheres followed by a screen-space
@@ -133,3 +152,115 @@ export function pickCelestialTargetAtPointer(params: {
 
   return bestId ? { bodyId: bestId } : null;
 }
+
+/**
+ * Intersects the current pointer ray with a specific planet's inclined 3D
+ * orbital plane passing through the host star `(0, 0, 0)`. Returns `false` if
+ * the camera ray is nearly edge-on to the plane or hits behind the camera.
+ */
+export function intersectPointerWithOrbitPlane(params: {
+  event: PointerEvent;
+  domElement: HTMLCanvasElement;
+  camera: THREE.PerspectiveCamera;
+  raycaster: THREE.Raycaster;
+  body: CelestialBodyData;
+  outPoint: THREE.Vector3;
+}): boolean {
+  const { event, domElement, camera, raycaster, body, outPoint } = params;
+  const rect = domElement.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return false;
+
+  _pointerNdc.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+  _pointerNdc.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+  raycaster.setFromCamera(_pointerNdc, camera);
+
+  getOrbitalPlaneNormal(body, _normalScratch);
+  _orbitPlaneNormal.set(_normalScratch.x, _normalScratch.y, _normalScratch.z);
+  // Reject grazing rays nearly parallel to the orbital plane to prevent wild jumps
+  if (Math.abs(raycaster.ray.direction.dot(_orbitPlaneNormal)) < 0.04) {
+    return false;
+  }
+  _orbitPlane.set(_orbitPlaneNormal, 0);
+  const hit = raycaster.ray.intersectPlane(_orbitPlane, outPoint);
+  return hit !== null && outPoint.lengthSq() > 1e-4;
+}
+
+/**
+ * Finds the closest visible planetary orbital ellipse path under the pointer
+ * within `maxScreenDistPx` screen pixels, returning its `bodyId` and the exact
+ * Keplerian mean anomaly at the grabbed point along the orbit.
+ */
+export function pickOrbitPathAtPointer(params: {
+  event: PointerEvent;
+  domElement: HTMLCanvasElement;
+  camera: THREE.PerspectiveCamera;
+  raycaster: THREE.Raycaster;
+  builtPlanets: BuiltPlanet[];
+  maxScreenDistPx?: number;
+}): PickedOrbitPathTarget | null {
+  const {
+    event,
+    domElement,
+    camera,
+    raycaster,
+    builtPlanets,
+    maxScreenDistPx = 12,
+  } = params;
+
+  const rect = domElement.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return null;
+
+  const ptrX = event.clientX - rect.left;
+  const ptrY = event.clientY - rect.top;
+  _pointerNdc.x = (ptrX / rect.width) * 2 - 1;
+  _pointerNdc.y = -(ptrY / rect.height) * 2 + 1;
+  raycaster.setFromCamera(_pointerNdc, camera);
+
+  let best: PickedOrbitPathTarget | null = null;
+
+  for (let i = 0; i < builtPlanets.length; i++) {
+    const bp = builtPlanets[i];
+    if (!bp.orbitLine.visible || bp.data.orbitalPeriodDays <= 0) continue;
+
+    getOrbitalPlaneNormal(bp.data, _normalScratch);
+    _orbitPlaneNormal.set(_normalScratch.x, _normalScratch.y, _normalScratch.z);
+    if (Math.abs(raycaster.ray.direction.dot(_orbitPlaneNormal)) < 0.045) continue;
+
+    _orbitPlane.set(_orbitPlaneNormal, 0);
+    const hit = raycaster.ray.intersectPlane(_orbitPlane, _orbitPlaneHit);
+    if (!hit || _orbitPlaneHit.lengthSq() < 1e-4) continue;
+
+    const { xOrb, zOrb } = projectWorldPointToOrbitalPlane(
+      bp.data,
+      _orbitPlaneHit.x,
+      _orbitPlaneHit.y,
+      _orbitPlaneHit.z
+    );
+    const nu = Math.atan2(zOrb, xOrb);
+    evalOrbitPointAtTrueAnomaly(bp.data, nu, _curveScratch);
+    _orbitCurvePt.set(_curveScratch.x, _curveScratch.y, _curveScratch.z);
+    _pickProj.copy(_orbitCurvePt).project(camera);
+    if (_pickProj.z < -1 || _pickProj.z > 1) continue;
+
+    const sx = ((_pickProj.x + 1) / 2) * rect.width;
+    const sy = ((-_pickProj.y + 1) / 2) * rect.height;
+    const dPx = Math.hypot(ptrX - sx, ptrY - sy);
+
+    if (dPx <= maxScreenDistPx && (!best || dPx < best.screenDistPx)) {
+      const meanAnomalyRad = worldPointToOrbitMeanAnomalyRad(
+        bp.data,
+        _orbitPlaneHit.x,
+        _orbitPlaneHit.y,
+        _orbitPlaneHit.z
+      );
+      best = {
+        bodyId: bp.data.id,
+        meanAnomalyRad,
+        screenDistPx: dPx,
+      };
+    }
+  }
+
+  return best;
+}
+

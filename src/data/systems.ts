@@ -1355,6 +1355,7 @@ export interface KeplerianState {
   y: number;
   z: number;
   trueAnomalyRad: number;
+  eccentricAnomalyRad: number;
   distanceAU: number;
   velocityKmS: number;
 }
@@ -1377,7 +1378,15 @@ export function computeKeplerianState(
       outVec.y = 0;
       outVec.z = 0;
     }
-    return { x: 0, y: 0, z: 0, trueAnomalyRad: 0, distanceAU: 0, velocityKmS: 0 };
+    return {
+      x: 0,
+      y: 0,
+      z: 0,
+      trueAnomalyRad: 0,
+      eccentricAnomalyRad: 0,
+      distanceAU: 0,
+      velocityKmS: 0,
+    };
   }
 
   const n = (2 * Math.PI) / body.orbitalPeriodDays; // mean motion (rad/day)
@@ -1447,6 +1456,7 @@ export function computeKeplerianState(
     y,
     z,
     trueAnomalyRad: ((nu % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI),
+    eccentricAnomalyRad: ((E % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI),
     distanceAU: rRealAU,
     velocityKmS: visViva,
   };

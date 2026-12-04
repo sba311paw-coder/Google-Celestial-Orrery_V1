@@ -1,15 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
+  BarChart3,
   ChevronDown,
   ChevronUp,
   Compass,
   Glasses,
   Navigation,
+  Palette,
   Pause,
   Play,
   RotateCcw,
   Search,
+  Sparkles,
   Sun,
   X,
 } from 'lucide-react';
@@ -22,11 +25,21 @@ import {
 } from '../data/fastTravel';
 import { HabitabilityTier } from '../data/habitability';
 import {
+  clearSystemOrbitColors,
+  countCustomizedOrbitsInSystem,
+  generateHighContrastSystemOrbitColors,
+  hasCustomOrbitColor,
+  ORBIT_COLOR_SWATCHES,
+  resolveOrbitColorHex,
+} from '../data/orbitAppearance';
+import {
   computeSpectralStarGlowPalette,
   DEFAULT_STAR_GLOW_INTENSITY,
   MAX_STAR_GLOW_INTENSITY,
   MIN_STAR_GLOW_INTENSITY,
 } from '../data/starGlow';
+import { LIGHTING_ENVIRONMENT_PRESETS } from '../data/lightingEnvironment';
+import { computeLuminosityClassOpticalProfile } from '../data/stellarBloomOptics';
 import { StarSystemData } from '../data/systems';
 import { WebXrStatusSnapshot } from '../three/webXrController';
 import {
@@ -131,9 +144,14 @@ export const BottomControlDock: React.FC<BottomControlDockProps> = ({
   const fastTravelPopoverRef = useRef<HTMLDivElement | null>(null);
   const fastTravelBtnRef = useRef<HTMLButtonElement | null>(null);
 
+  const [orbitColorsOpen, setOrbitColorsOpen] = useState(false);
+  const orbitColorsPopoverRef = useRef<HTMLDivElement | null>(null);
+  const orbitColorsBtnRef = useRef<HTMLButtonElement | null>(null);
+
   useEffect(() => {
     if (dockCollapsed) {
       setFastTravelOpen(false);
+      setOrbitColorsOpen(false);
     }
   }, [dockCollapsed]);
 
@@ -165,6 +183,34 @@ export const BottomControlDock: React.FC<BottomControlDockProps> = ({
     };
   }, [fastTravelOpen]);
 
+  useEffect(() => {
+    if (!orbitColorsOpen) return;
+    const onPointerDown = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as Node | null;
+      if (
+        target &&
+        !orbitColorsPopoverRef.current?.contains(target) &&
+        !orbitColorsBtnRef.current?.contains(target)
+      ) {
+        setOrbitColorsOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setOrbitColorsOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('touchstart', onPointerDown, { passive: true });
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('touchstart', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [orbitColorsOpen]);
+
   const fastTravelDestinations = useMemo(
     () => buildFastTravelDestinations(systems, system.id, fastTravelScope),
     [systems, system.id, fastTravelScope]
@@ -176,7 +222,10 @@ export const BottomControlDock: React.FC<BottomControlDockProps> = ({
   );
   const {
     showOrbits,
+    showCircularOrbits,
     showTrails,
+    fadeOrbit,
+    orbitColors,
     showLabels,
     showHabitableZone,
     showOrreryDial,
@@ -186,12 +235,15 @@ export const BottomControlDock: React.FC<BottomControlDockProps> = ({
     showSunEarthLagrange,
     showL4L5Labels,
     showLagrangeContours,
+    showLagrangePath,
     showHillSphere,
     showStabilityHeatmap,
     showHeliopause,
     parallaxView,
     sunIntensity,
     starGlowIntensity,
+    showBloomLensFlares,
+    lightingEnvironment,
     ambientLightEnabled,
     dynamicLighting,
     showVelocityVectors,
@@ -200,6 +252,7 @@ export const BottomControlDock: React.FC<BottomControlDockProps> = ({
     showConstellations,
     showResonances,
     showResonanceMap,
+    showPeriodHistogram,
     showCollisionProximity,
     showSpectralClasses,
     showRotation,
@@ -222,6 +275,46 @@ export const BottomControlDock: React.FC<BottomControlDockProps> = ({
     () => computeSpectralStarGlowPalette(system.star.spectralOrClass, system.starTempK),
     [system.star.spectralOrClass, system.starTempK]
   );
+  const activeStarOptics = useMemo(
+    () =>
+      computeLuminosityClassOpticalProfile(
+        system.star.spectralOrClass,
+        system.starLuminositySolar
+      ),
+    [system.star.spectralOrClass, system.starLuminositySolar]
+  );
+
+  const customizedOrbitCount = useMemo(
+    () => countCustomizedOrbitsInSystem(system, orbitColors),
+    [system, orbitColors]
+  );
+
+  const handleSetPlanetOrbitColor = (planetId: string, hex: string) => {
+    onUpdateSettings({
+      orbitColors: {
+        ...orbitColors,
+        [planetId]: hex.toLowerCase(),
+      },
+    });
+  };
+
+  const handleResetPlanetOrbitColor = (planetId: string) => {
+    const next = { ...orbitColors };
+    delete next[planetId];
+    onUpdateSettings({ orbitColors: next });
+  };
+
+  const handleAutoContrastOrbitColors = () => {
+    onUpdateSettings({
+      orbitColors: generateHighContrastSystemOrbitColors(system, orbitColors),
+    });
+  };
+
+  const handleResetSystemOrbitColors = () => {
+    onUpdateSettings({
+      orbitColors: clearSystemOrbitColors(system, orbitColors),
+    });
+  };
 
   return (
     <div className="pointer-events-none fixed bottom-9 left-1/2 -translate-x-1/2 z-30 w-[min(1260px,calc(100vw-0.75rem))] sm:w-[min(1260px,96vw)]">
@@ -398,6 +491,188 @@ export const BottomControlDock: React.FC<BottomControlDockProps> = ({
         </div>
       )}
 
+      {/* Planetary Orbital Path Color Picker Popover (unclipped above the dock) */}
+      {orbitColorsOpen && !dockCollapsed && (
+        <div className="flex justify-end mb-2 px-0.5">
+          <div
+            ref={orbitColorsPopoverRef}
+            role="dialog"
+            aria-label="Planetary orbital path color customization"
+            className="pointer-events-auto w-[min(430px,calc(100vw-1.5rem))] rounded-xl border border-cyan-400/45 bg-[#0a0f1c]/98 text-slate-100 shadow-2xl overflow-hidden"
+          >
+            {/* Header */}
+            <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-slate-800/90">
+              <div className="flex items-center gap-2 min-w-0">
+                <Palette className="w-3.5 h-3.5 text-cyan-400 shrink-0" aria-hidden="true" />
+                <div className="min-w-0">
+                  <h3 className="font-display text-xs font-semibold text-white truncate">
+                    Orbital Path Colors
+                  </h3>
+                  <p className="text-[10px] text-slate-400 truncate">
+                    {system.shortLabel} · Customize orbit ellipses &amp; swept trails
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOrbitColorsOpen(false)}
+                aria-label="Close orbital path color picker"
+                className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800/70 transition-colors cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {/* Quick System Actions */}
+            <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-b border-slate-800/80 bg-slate-900/50">
+              <span className="text-[10px] font-mono-tabular text-slate-400">
+                {customizedOrbitCount > 0
+                  ? `${customizedOrbitCount} of ${system.planets.length} customized`
+                  : `${system.planets.length} planetary orbits`}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleAutoContrastOrbitColors}
+                  title="Assign distinct high-contrast orbit colors to every planet in this system"
+                  className="flex items-center gap-1 px-2 py-1 rounded-md border border-cyan-500/40 bg-cyan-500/12 hover:bg-cyan-500/22 text-[10px] font-medium text-cyan-200 transition-colors cursor-pointer"
+                >
+                  <Sparkles className="w-3 h-3" aria-hidden="true" />
+                  <span>Auto-Contrast</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResetSystemOrbitColors}
+                  disabled={customizedOrbitCount === 0}
+                  title="Reset all orbit colors in this system to default"
+                  className={`flex items-center gap-1 px-2 py-1 rounded-md border text-[10px] font-medium transition-colors ${
+                    customizedOrbitCount > 0
+                      ? 'border-slate-700 bg-slate-900/90 text-slate-200 hover:text-white hover:border-slate-600 cursor-pointer'
+                      : 'border-slate-800/70 bg-slate-900/40 text-slate-600 cursor-not-allowed'
+                  }`}
+                >
+                  <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                  <span>Reset</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Per-Planet Color Controls */}
+            <div className="max-h-[256px] overflow-y-auto orrery-scroll divide-y divide-slate-800/70">
+              {system.planets.map((planet) => {
+                const activeHex = resolveOrbitColorHex(planet, orbitColors);
+                const isCustom = hasCustomOrbitColor(planet, orbitColors);
+                return (
+                  <div
+                    key={planet.id}
+                    className="flex items-center justify-between gap-2.5 px-3.5 py-2 hover:bg-slate-800/35 transition-colors"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <label
+                        className="relative w-6 h-6 rounded-md border border-slate-600/80 overflow-hidden shrink-0 cursor-pointer ring-1 ring-white/10 hover:ring-cyan-400/60 transition-shadow"
+                        style={{ backgroundColor: activeHex }}
+                        title={`Pick custom orbit color for ${planet.name}`}
+                      >
+                        <input
+                          type="color"
+                          value={activeHex}
+                          aria-label={`${planet.name} orbital path color`}
+                          onChange={(e) => handleSetPlanetOrbitColor(planet.id, e.target.value)}
+                          className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                        />
+                      </label>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-xs font-medium text-slate-100 truncate">
+                            {planet.name}
+                          </span>
+                          {planet.inHabitableZone && (
+                            <span className="font-mono-tabular text-[9px] font-semibold text-emerald-300 shrink-0">
+                              HZ
+                            </span>
+                          )}
+                        </div>
+                        <div className="font-mono-tabular text-[10px] text-slate-400 uppercase">
+                          {activeHex}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      {ORBIT_COLOR_SWATCHES.slice(0, 6).map((swatch) => {
+                        const selected = activeHex === swatch.hex;
+                        return (
+                          <button
+                            key={swatch.hex}
+                            type="button"
+                            onClick={() => handleSetPlanetOrbitColor(planet.id, swatch.hex)}
+                            aria-label={`Set ${planet.name} orbit color to ${swatch.label}`}
+                            title={swatch.label}
+                            className={`w-4 h-4 rounded-sm transition-transform cursor-pointer ${
+                              selected
+                                ? 'ring-2 ring-white scale-110'
+                                : 'ring-1 ring-white/15 hover:scale-110'
+                            }`}
+                            style={{ backgroundColor: swatch.hex }}
+                          />
+                        );
+                      })}
+                      <button
+                        type="button"
+                        onClick={() => handleResetPlanetOrbitColor(planet.id)}
+                        disabled={!isCustom}
+                        aria-label={`Reset ${planet.name} orbit color to default`}
+                        title={isCustom ? 'Reset to default color' : 'Using default color'}
+                        className={`ml-1 p-1 rounded border transition-colors ${
+                          isCustom
+                            ? 'border-slate-700 bg-slate-900 text-slate-300 hover:text-white hover:border-slate-500 cursor-pointer'
+                            : 'border-transparent text-slate-700 cursor-default'
+                        }`}
+                      >
+                        <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Footer: Fade Orbit Quick Toggle */}
+            <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 border-t border-slate-800/90 bg-slate-950/70">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] font-medium text-slate-200">Fade Orbit</span>
+                  <span
+                    aria-hidden="true"
+                    className="h-1 w-14 rounded-full"
+                    style={{
+                      background: fadeOrbit
+                        ? 'linear-gradient(90deg, rgba(56,189,248,0.06) 0%, rgba(56,189,248,0.95) 100%)'
+                        : 'rgba(148,163,184,0.35)',
+                    }}
+                  />
+                </div>
+                <p className="text-[10px] text-slate-400 truncate">
+                  Gradually fade older orbit &amp; trail segments (Shift+O)
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-pressed={fadeOrbit}
+                onClick={() => onToggleSetting('fadeOrbit')}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer shrink-0 ${
+                  fadeOrbit
+                    ? 'bg-cyan-500/20 border-cyan-400/60 text-cyan-200'
+                    : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {fadeOrbit ? 'On' : 'Off'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Active Fast Travel Camera Transit Indicator */}
       {fastTravelTransit && !fastTravelOpen && (
         <div className="flex justify-center mb-1.5 px-2">
@@ -491,7 +766,10 @@ export const BottomControlDock: React.FC<BottomControlDockProps> = ({
               type="button"
               aria-expanded={fastTravelOpen}
               aria-haspopup="dialog"
-              onClick={() => setFastTravelOpen((open) => !open)}
+              onClick={() => {
+                setOrbitColorsOpen(false);
+                setFastTravelOpen((open) => !open);
+              }}
               title="Fast Travel to a destination planet with smooth centered camera transition"
               className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/60 ${
                 fastTravelOpen || fastTravelTransit
@@ -711,6 +989,7 @@ export const BottomControlDock: React.FC<BottomControlDockProps> = ({
               [
                 { label: 'Orbits', shortcut: 'O', active: showOrbits, key: 'showOrbits' },
                 { label: 'Trails', shortcut: 'T', active: showTrails, key: 'showTrails' },
+                { label: 'Fade Orbit', shortcut: 'Shift+O', active: fadeOrbit, key: 'fadeOrbit' },
                 { label: 'Labels', shortcut: 'L', active: showLabels, key: 'showLabels' },
                 { label: 'HZ Band', shortcut: 'Z', active: showHabitableZone, key: 'showHabitableZone' },
                 { label: 'Dial', shortcut: 'D', active: showOrreryDial, key: 'showOrreryDial' },
@@ -727,16 +1006,93 @@ export const BottomControlDock: React.FC<BottomControlDockProps> = ({
                 type="button"
                 aria-pressed={item.active}
                 onClick={() => onToggleSetting(item.key)}
-                title={`Toggle ${item.label} (${item.shortcut})`}
+                title={
+                  item.key === 'fadeOrbit'
+                    ? 'Gradually reduce opacity of older orbital path & trail segments (Shift+O)'
+                    : `Toggle ${item.label} (${item.shortcut})`
+                }
                 className={`px-2.5 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   item.active
-                    ? 'bg-slate-800 border-slate-600 text-slate-100'
+                    ? item.key === 'fadeOrbit'
+                      ? 'bg-cyan-500/18 border-cyan-400/55 text-cyan-200'
+                      : 'bg-slate-800 border-slate-600 text-slate-100'
                     : 'bg-slate-900/60 border-slate-800/80 text-slate-500 hover:text-slate-300'
                 }`}
               >
                 {item.label}
               </button>
             ))}
+
+            <button
+              type="button"
+              aria-pressed={showCircularOrbits}
+              onClick={() => onToggleSetting('showCircularOrbits')}
+              title="Overlay dashed ideal circular orbit (e = 0) versus actual Keplerian elliptical orbit to visualize orbital eccentricity (Shift+E)"
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60 ${
+                showCircularOrbits
+                  ? 'bg-amber-500/20 border-amber-400/60 text-amber-100'
+                  : 'bg-slate-900/60 border-slate-800/80 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+              }`}
+            >
+              <svg
+                viewBox="0 0 16 16"
+                className="w-3.5 h-3.5 shrink-0"
+                fill="none"
+                aria-hidden="true"
+              >
+                <circle
+                  cx="8"
+                  cy="8"
+                  r="5.5"
+                  stroke="currentColor"
+                  strokeWidth="1.2"
+                  strokeDasharray="2.2 1.8"
+                  strokeOpacity="0.85"
+                />
+                <ellipse
+                  cx="6.8"
+                  cy="8"
+                  rx="6.1"
+                  ry="4.3"
+                  stroke="currentColor"
+                  strokeWidth="1.2"
+                />
+                <circle cx="8" cy="8" r="1.2" fill="currentColor" />
+              </svg>
+              <span>Ideal Circle</span>
+              <span
+                className={`font-mono-tabular ${
+                  showCircularOrbits ? 'text-amber-300' : 'text-slate-500'
+                }`}
+              >
+                {showCircularOrbits ? 'On' : 'Off'}
+              </span>
+            </button>
+
+            <button
+              ref={orbitColorsBtnRef}
+              type="button"
+              aria-expanded={orbitColorsOpen}
+              aria-haspopup="dialog"
+              onClick={() => {
+                setFastTravelOpen(false);
+                setOrbitColorsOpen((open) => !open);
+              }}
+              title="Customize planetary orbital path and trail colors"
+              className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                orbitColorsOpen || customizedOrbitCount > 0
+                  ? 'bg-cyan-500/18 border-cyan-400/55 text-cyan-200'
+                  : 'bg-slate-900/60 border-slate-800/80 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+              }`}
+            >
+              <Palette className="w-3 h-3 shrink-0" aria-hidden="true" />
+              <span>Orbit Colors</span>
+              {customizedOrbitCount > 0 && (
+                <span className="font-mono-tabular text-[10px] text-cyan-300">
+                  · {customizedOrbitCount}
+                </span>
+              )}
+            </button>
           </div>
         </div>
 
@@ -811,6 +1167,64 @@ export const BottomControlDock: React.FC<BottomControlDockProps> = ({
                 {activeStarGlow.mkCode}
               </span>
             </label>
+
+            <button
+              type="button"
+              onClick={() => onToggleSetting('showBloomLensFlares')}
+              aria-pressed={showBloomLensFlares}
+              title={`Toggle HDR post-processing bloom & dynamic camera-angle lens flares · ${activeStarOptics.shortLabel} (Shift+B)`}
+              className={`flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60 ${
+                showBloomLensFlares
+                  ? 'bg-amber-500/15 text-amber-200 border border-amber-400/40'
+                  : 'bg-[#070b14] text-slate-400 border border-slate-800 hover:text-slate-200 hover:border-slate-700'
+              }`}
+            >
+              <Sparkles className="w-3 h-3 shrink-0" aria-hidden="true" />
+              <span>Bloom &amp; Flares</span>
+              <span className="hidden lg:inline font-mono-tabular text-[10px] opacity-80">
+                {activeStarOptics.luminosityClass}
+              </span>
+            </button>
+
+            <div className="hidden sm:block w-px h-3.5 bg-slate-800 shrink-0" />
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <span className="text-[11px] font-medium text-slate-400 whitespace-nowrap shrink-0">
+                Lighting Environment
+              </span>
+              <div
+                role="group"
+                aria-label="Lighting environment presets"
+                className="flex items-center gap-0.5 p-0.5 rounded-lg border border-slate-800 bg-[#070b14] shrink-0"
+              >
+                {LIGHTING_ENVIRONMENT_PRESETS.map((preset) => {
+                  const isActive = lightingEnvironment === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => onUpdateSettings({ lightingEnvironment: preset.id })}
+                      aria-pressed={isActive}
+                      title={`${preset.label} — ${preset.description} (Shift+L)`}
+                      className={`flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60 ${
+                        isActive
+                          ? preset.activeButtonClass
+                          : 'text-slate-400 border border-transparent hover:text-slate-200 hover:bg-slate-800/60'
+                      }`}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/25"
+                        style={{
+                          background: `linear-gradient(135deg, ${preset.swatchColors[0]} 0%, ${preset.swatchColors[0]} 48%, ${preset.swatchColors[1]} 52%, ${preset.swatchColors[1]} 100%)`,
+                        }}
+                      />
+                      <span>{preset.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
             <div className="hidden sm:block w-px h-3.5 bg-slate-800 shrink-0" />
 
@@ -1038,6 +1452,27 @@ export const BottomControlDock: React.FC<BottomControlDockProps> = ({
 
             <button
               type="button"
+              onClick={() => onToggleSetting('showLagrangePath')}
+              aria-pressed={showLagrangePath}
+              title="Toggle Lagrange Point Path mission trajectory & stability regions around primary and secondary bodies (Shift+J)"
+              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 ${
+                showLagrangePath
+                  ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-100'
+                  : 'bg-slate-900/60 border-slate-800/80 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <span>Lagrange Path</span>
+              <span
+                className={`font-mono-tabular ${
+                  showLagrangePath ? 'text-emerald-300' : 'text-slate-500'
+                }`}
+              >
+                {showLagrangePath ? 'On' : 'Off'}
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => onToggleSetting('parallaxView')}
               aria-pressed={parallaxView}
               title="Toggle stellar parallax displacement visualization (P)"
@@ -1166,14 +1601,33 @@ export const BottomControlDock: React.FC<BottomControlDockProps> = ({
               type="button"
               onClick={() => onToggleSetting('showConstellations')}
               aria-pressed={showConstellations}
-              title="Toggle celestial sphere zodiac constellations background mapping (U)"
-              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/60 ${
+              title="Toggle constellation lines and star names in the 3D viewport (U)"
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/60 ${
                 showConstellations
                   ? 'bg-sky-500/20 border-sky-400/60 text-sky-200'
-                  : 'bg-slate-900/60 border-slate-800/80 text-slate-400 hover:text-slate-200'
+                  : 'bg-slate-900/60 border-slate-800/80 text-slate-400 hover:text-slate-200 hover:border-slate-700'
               }`}
             >
-              <span>Show Constellations</span>
+              <svg
+                viewBox="0 0 16 16"
+                className="w-3.5 h-3.5 shrink-0"
+                fill="none"
+                aria-hidden="true"
+              >
+                <path
+                  d="M2.5 11.5L6.5 6.5L10.5 9L13.5 3.5"
+                  stroke="currentColor"
+                  strokeWidth="1.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeOpacity="0.85"
+                />
+                <circle cx="2.5" cy="11.5" r="1.4" fill="currentColor" />
+                <circle cx="6.5" cy="6.5" r="1.5" fill="currentColor" />
+                <circle cx="10.5" cy="9" r="1.3" fill="currentColor" />
+                <circle cx="13.5" cy="3.5" r="1.6" fill="currentColor" />
+              </svg>
+              <span>Constellations &amp; Stars</span>
               <span
                 className={`font-mono-tabular ${
                   showConstellations ? 'text-sky-300' : 'text-slate-500'
@@ -1222,6 +1676,28 @@ export const BottomControlDock: React.FC<BottomControlDockProps> = ({
                 }`}
               >
                 {showResonanceMap ? 'On' : 'Off'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onToggleSetting('showPeriodHistogram')}
+              aria-pressed={showPeriodHistogram}
+              title="Toggle orbital Period Histogram overlay to visualize relative periods & harmonic ratios across the system (Shift+P)"
+              className={`flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 ${
+                showPeriodHistogram
+                  ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-100'
+                  : 'bg-slate-900/60 border-slate-800/80 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <BarChart3 className="w-3 h-3 shrink-0" aria-hidden="true" />
+              <span>Period Histogram</span>
+              <span
+                className={`font-mono-tabular ${
+                  showPeriodHistogram ? 'text-emerald-300' : 'text-slate-500'
+                }`}
+              >
+                {showPeriodHistogram ? 'On' : 'Off'}
               </span>
             </button>
 

@@ -11,6 +11,11 @@ import {
   computeSpectralStarGlowPalette,
   StarGlowPalette,
 } from '../data/starGlow';
+import {
+  computeFadeOrbitTrailWeight,
+  getDefaultOrbitColorHex,
+  normalizeHexColor,
+} from '../data/orbitAppearance';
 import { ProceduralTextureLibrary, SurfaceColorMode } from './proceduralTextures';
 import { resolveSpectralClassification } from './spectralClassHalo';
 import {
@@ -27,6 +32,8 @@ export interface OrbitalTrail {
   maxPoints: number;
   count: number;
   baseColor: THREE.Color;
+  appliedColorHex: string;
+  fadeOrbit: boolean;
   lastX: number;
   lastY: number;
   lastZ: number;
@@ -39,6 +46,7 @@ export function createOrbitalTrail(
   minStep: number,
   opacity = 0.92
 ): OrbitalTrail {
+  const normalizedHex = normalizeHexColor(hexColor);
   const positions = new Float32Array(maxPoints * 3);
   const colors = new Float32Array(maxPoints * 3);
   const geo = new THREE.BufferGeometry();
@@ -67,12 +75,51 @@ export function createOrbitalTrail(
     colors,
     maxPoints,
     count: 0,
-    baseColor: new THREE.Color(hexColor),
+    baseColor: new THREE.Color(normalizedHex),
+    appliedColorHex: normalizedHex,
+    fadeOrbit: false,
     lastX: 0,
     lastY: 0,
     lastZ: 0,
     minStepSq: minStep * minStep,
   };
+}
+
+function recomputeTrailVertexColors(trail: OrbitalTrail): void {
+  const n = trail.count;
+  if (n <= 0) return;
+  const r = trail.baseColor.r;
+  const g = trail.baseColor.g;
+  const b = trail.baseColor.b;
+  const fadeOrbit = trail.fadeOrbit;
+  for (let i = 0; i < n; i++) {
+    const t = n > 1 ? i / (n - 1) : 1;
+    const fade = computeFadeOrbitTrailWeight(t, fadeOrbit);
+    const cIdx = i * 3;
+    trail.colors[cIdx] = r * fade;
+    trail.colors[cIdx + 1] = g * fade;
+    trail.colors[cIdx + 2] = b * fade;
+  }
+  (trail.line.geometry.getAttribute('color') as THREE.BufferAttribute).needsUpdate = true;
+}
+
+/**
+ * Updates a trail's base color and fade-orbit decay curve on demand (dirty-checked).
+ * Immediately refreshes existing trail vertices so changes appear even while paused.
+ */
+export function syncOrbitalTrailAppearance(
+  trail: OrbitalTrail,
+  hexColor: string,
+  fadeOrbit: boolean
+): void {
+  const normalizedHex = normalizeHexColor(hexColor);
+  if (trail.appliedColorHex === normalizedHex && trail.fadeOrbit === fadeOrbit) {
+    return;
+  }
+  trail.appliedColorHex = normalizedHex;
+  trail.fadeOrbit = fadeOrbit;
+  trail.baseColor.set(normalizedHex);
+  recomputeTrailVertexColors(trail);
 }
 
 export function resetOrbitalTrail(trail: OrbitalTrail, x: number, y: number, z: number): void {
@@ -117,22 +164,10 @@ export function appendOrbitalTrailPoint(trail: OrbitalTrail, x: number, y: numbe
   trail.lastY = y;
   trail.lastZ = z;
 
-  const n = trail.count;
-  const r = trail.baseColor.r;
-  const g = trail.baseColor.g;
-  const b = trail.baseColor.b;
-  for (let i = 0; i < n; i++) {
-    const t = n > 1 ? i / (n - 1) : 1;
-    const fade = 0.04 + 0.96 * t * t;
-    const cIdx = i * 3;
-    trail.colors[cIdx] = r * fade;
-    trail.colors[cIdx + 1] = g * fade;
-    trail.colors[cIdx + 2] = b * fade;
-  }
+  recomputeTrailVertexColors(trail);
 
-  trail.line.geometry.setDrawRange(0, n);
+  trail.line.geometry.setDrawRange(0, trail.count);
   (trail.line.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
-  (trail.line.geometry.getAttribute('color') as THREE.BufferAttribute).needsUpdate = true;
 }
 
 export interface MoonShadowUniforms {
@@ -178,7 +213,9 @@ export interface BuiltPlanet {
   alignmentRay: THREE.Line;
   armatureGroup: THREE.Group;
   orbitLine: THREE.Line;
+  orbitMaterial: THREE.ShaderMaterial;
   baseOrbitColorHex: number;
+  appliedOrbitColorHex: string;
   baseOrbitOpacity: number;
   baseTrailOpacity: number;
   trail: OrbitalTrail;
@@ -1130,26 +1167,59 @@ export function buildPlanetGroup(
   root.add(rayProxy);
 
   // Orbital Trajectory Line (added to scene root, not planet root)
-  const baseOrbitColorHex = body.inHabitableZone
-    ? 0x34d399
-    : new THREE.Color(body.swatchColor).getHex();
+  const defaultOrbitColorHex = getDefaultOrbitColorHex(body);
+  const baseOrbitColorHex = new THREE.Color(defaultOrbitColorHex).getHex();
   const baseOrbitOpacity = body.inHabitableZone ? 0.55 : 0.34;
   const baseTrailOpacity = 0.94;
-  const orbitPts = new Float32Array(161 * 3);
+  const orbitSegments = 160;
+  const orbitPts = new Float32Array((orbitSegments + 1) * 3);
+  const orbitPhases = new Float32Array(orbitSegments + 1);
+  for (let s = 0; s <= orbitSegments; s++) {
+    orbitPhases[s] = s / orbitSegments;
+  }
   const orbitGeo = new THREE.BufferGeometry();
   orbitGeo.setAttribute('position', new THREE.BufferAttribute(orbitPts, 3));
-  const orbitLine = new THREE.Line(
-    orbitGeo,
-    new THREE.LineBasicMaterial({
-      color: baseOrbitColorHex,
-      transparent: true,
-      opacity: baseOrbitOpacity,
-    })
-  );
+  orbitGeo.setAttribute('aPhase', new THREE.BufferAttribute(orbitPhases, 1));
+  const orbitMaterial = new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: new THREE.Color(defaultOrbitColorHex) },
+      uOpacity: { value: baseOrbitOpacity },
+      uPlanetPhase: { value: 0.0 },
+      uFadeOrbit: { value: 0.0 },
+      uDirection: { value: 1.0 },
+    },
+    vertexShader: /* glsl */ `
+      attribute float aPhase;
+      varying float vPhase;
+      void main() {
+        vPhase = aPhase;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uColor;
+      uniform float uOpacity;
+      uniform float uPlanetPhase;
+      uniform float uFadeOrbit;
+      uniform float uDirection;
+      varying float vPhase;
+      void main() {
+        float alpha = uOpacity;
+        if (uFadeOrbit > 0.5) {
+          float age = fract(uDirection * (uPlanetPhase - vPhase));
+          float decay = 0.04 + 0.96 * exp(-age * 3.8);
+          alpha = min(0.95, uOpacity * 1.45) * decay;
+        }
+        gl_FragColor = vec4(uColor, alpha);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+  });
+  const orbitLine = new THREE.Line(orbitGeo, orbitMaterial);
 
-  const trailColor = body.inHabitableZone ? '#34d399' : body.swatchColor;
   const trailStep = Math.max(0.12, body.orbitRadiusScene * 0.018);
-  const trail = createOrbitalTrail(trailColor, 420, trailStep, baseTrailOpacity);
+  const trail = createOrbitalTrail(defaultOrbitColorHex, 420, trailStep, baseTrailOpacity);
 
   const rotationOverlay = buildPlanetRotationOverlay(body);
   root.add(rotationOverlay.sunLockedGroup);
@@ -1172,7 +1242,9 @@ export function buildPlanetGroup(
     alignmentRay,
     armatureGroup,
     orbitLine,
+    orbitMaterial,
     baseOrbitColorHex,
+    appliedOrbitColorHex: defaultOrbitColorHex,
     baseOrbitOpacity,
     baseTrailOpacity,
     trail,

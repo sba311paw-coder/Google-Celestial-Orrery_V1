@@ -11,16 +11,32 @@ export interface ZodiacConstellationLabelAnchor extends ZodiacConstellationMeta 
   dir: THREE.Vector3;
 }
 
+export interface ConstellationStarLabelMeta {
+  id: string;
+  name: string;
+  constellationId: string;
+  constellationName: string;
+  mag: number;
+  hue: 'warm' | 'cool' | 'white';
+}
+
+export interface ConstellationStarLabelAnchor extends ConstellationStarLabelMeta {
+  dir: THREE.Vector3;
+}
+
 export interface BuiltZodiacConstellationsOverlay {
   root: THREE.Group;
   labels: ZodiacConstellationLabelAnchor[];
+  starLabels: ConstellationStarLabelAnchor[];
 }
 
 interface ConstellationStarDef {
+  name: string;
   lonDeg: number;
   latDeg: number;
   mag: number; // lower = brighter visual point
   hue?: 'warm' | 'cool' | 'white';
+  labelStar?: boolean;
 }
 
 interface ConstellationDef {
@@ -50,10 +66,10 @@ const ZODIAC_DEFS: ConstellationDef[] = [
     symbol: '♈',
     eclipticLonRange: '0°–30°',
     stars: [
-      { lonDeg: 33.1, latDeg: 7.1, mag: 3.8, hue: 'white' }, // Mesarthim
-      { lonDeg: 34.0, latDeg: 8.5, mag: 2.6, hue: 'white' }, // Sheratan
-      { lonDeg: 37.6, latDeg: 10.0, mag: 2.0, hue: 'warm' }, // Hamal
-      { lonDeg: 48.1, latDeg: 10.4, mag: 3.6, hue: 'cool' }, // 41 Ari
+      { name: 'Mesarthim', lonDeg: 33.1, latDeg: 7.1, mag: 3.8, hue: 'white' },
+      { name: 'Sheratan', lonDeg: 34.0, latDeg: 8.5, mag: 2.6, hue: 'white', labelStar: true },
+      { name: 'Hamal', lonDeg: 37.6, latDeg: 10.0, mag: 2.0, hue: 'warm', labelStar: true },
+      { name: '41 Ari', lonDeg: 48.1, latDeg: 10.4, mag: 3.6, hue: 'cool' },
     ],
     segments: [
       [0, 1],
@@ -67,14 +83,14 @@ const ZODIAC_DEFS: ConstellationDef[] = [
     symbol: '♉',
     eclipticLonRange: '30°–60°',
     stars: [
-      { lonDeg: 69.8, latDeg: -5.5, mag: 0.85, hue: 'warm' }, // Aldebaran
-      { lonDeg: 68.5, latDeg: -2.6, mag: 3.5, hue: 'warm' }, // Ain
-      { lonDeg: 65.8, latDeg: -4.0, mag: 3.6, hue: 'white' }, // Hyadum I
-      { lonDeg: 67.3, latDeg: -5.8, mag: 3.8, hue: 'white' }, // Theta Tau
-      { lonDeg: 82.6, latDeg: 5.4, mag: 1.65, hue: 'cool' }, // Elnath
-      { lonDeg: 84.8, latDeg: -2.2, mag: 3.0, hue: 'cool' }, // Tianguan
-      { lonDeg: 60.0, latDeg: 4.0, mag: 2.8, hue: 'cool' }, // Pleiades (Alcyone)
-      { lonDeg: 57.5, latDeg: -7.5, mag: 3.9, hue: 'white' }, // Lambda Tau
+      { name: 'Aldebaran', lonDeg: 69.8, latDeg: -5.5, mag: 0.85, hue: 'warm', labelStar: true },
+      { name: 'Ain', lonDeg: 68.5, latDeg: -2.6, mag: 3.5, hue: 'warm' },
+      { name: 'Hyadum I', lonDeg: 65.8, latDeg: -4.0, mag: 3.6, hue: 'white' },
+      { name: 'Theta Tau', lonDeg: 67.3, latDeg: -5.8, mag: 3.8, hue: 'white' },
+      { name: 'Elnath', lonDeg: 82.6, latDeg: 5.4, mag: 1.65, hue: 'cool', labelStar: true },
+      { name: 'Tianguan', lonDeg: 84.8, latDeg: -2.2, mag: 3.0, hue: 'cool' },
+      { name: 'Alcyone', lonDeg: 60.0, latDeg: 4.0, mag: 2.8, hue: 'cool', labelStar: true },
+      { name: 'Lambda Tau', lonDeg: 57.5, latDeg: -7.5, mag: 3.9, hue: 'white' },
     ],
     segments: [
       [0, 3],
@@ -92,13 +108,13 @@ const ZODIAC_DEFS: ConstellationDef[] = [
     symbol: '♊',
     eclipticLonRange: '60°–90°',
     stars: [
-      { lonDeg: 110.2, latDeg: 10.1, mag: 1.58, hue: 'white' }, // Castor
-      { lonDeg: 113.2, latDeg: 6.7, mag: 1.14, hue: 'warm' }, // Pollux
-      { lonDeg: 100.0, latDeg: 3.1, mag: 3.0, hue: 'warm' }, // Mebsuta
-      { lonDeg: 93.5, latDeg: -0.9, mag: 2.9, hue: 'warm' }, // Tejat
-      { lonDeg: 108.5, latDeg: -0.2, mag: 3.5, hue: 'white' }, // Wasat
-      { lonDeg: 99.1, latDeg: -6.8, mag: 1.9, hue: 'white' }, // Alhena
-      { lonDeg: 105.0, latDeg: -2.0, mag: 3.8, hue: 'warm' }, // Mekbuda
+      { name: 'Castor', lonDeg: 110.2, latDeg: 10.1, mag: 1.58, hue: 'white', labelStar: true },
+      { name: 'Pollux', lonDeg: 113.2, latDeg: 6.7, mag: 1.14, hue: 'warm', labelStar: true },
+      { name: 'Mebsuta', lonDeg: 100.0, latDeg: 3.1, mag: 3.0, hue: 'warm' },
+      { name: 'Tejat', lonDeg: 93.5, latDeg: -0.9, mag: 2.9, hue: 'warm' },
+      { name: 'Wasat', lonDeg: 108.5, latDeg: -0.2, mag: 3.5, hue: 'white' },
+      { name: 'Alhena', lonDeg: 99.1, latDeg: -6.8, mag: 1.9, hue: 'white', labelStar: true },
+      { name: 'Mekbuda', lonDeg: 105.0, latDeg: -2.0, mag: 3.8, hue: 'warm' },
     ],
     segments: [
       [0, 2],
@@ -116,11 +132,11 @@ const ZODIAC_DEFS: ConstellationDef[] = [
     symbol: '♋',
     eclipticLonRange: '90°–120°',
     stars: [
-      { lonDeg: 126.2, latDeg: 10.4, mag: 4.0, hue: 'warm' }, // Iota Cnc
-      { lonDeg: 127.5, latDeg: 3.2, mag: 4.6, hue: 'warm' }, // Asellus Borealis
-      { lonDeg: 128.7, latDeg: 0.1, mag: 3.9, hue: 'warm' }, // Asellus Australis
-      { lonDeg: 124.2, latDeg: -10.3, mag: 3.5, hue: 'warm' }, // Al Tarf
-      { lonDeg: 133.6, latDeg: -5.1, mag: 4.2, hue: 'white' }, // Acubens
+      { name: 'Iota Cnc', lonDeg: 126.2, latDeg: 10.4, mag: 4.0, hue: 'warm' },
+      { name: 'Asellus Borealis', lonDeg: 127.5, latDeg: 3.2, mag: 4.6, hue: 'warm' },
+      { name: 'Asellus Australis', lonDeg: 128.7, latDeg: 0.1, mag: 3.9, hue: 'warm' },
+      { name: 'Al Tarf', lonDeg: 124.2, latDeg: -10.3, mag: 3.5, hue: 'warm', labelStar: true },
+      { name: 'Acubens', lonDeg: 133.6, latDeg: -5.1, mag: 4.2, hue: 'white', labelStar: true },
     ],
     segments: [
       [0, 1],
@@ -135,14 +151,14 @@ const ZODIAC_DEFS: ConstellationDef[] = [
     symbol: '♌',
     eclipticLonRange: '120°–150°',
     stars: [
-      { lonDeg: 149.8, latDeg: 0.5, mag: 1.35, hue: 'cool' }, // Regulus
-      { lonDeg: 147.8, latDeg: 4.9, mag: 3.5, hue: 'cool' }, // Eta Leo
-      { lonDeg: 149.6, latDeg: 8.8, mag: 2.0, hue: 'warm' }, // Algieba
-      { lonDeg: 147.6, latDeg: 11.9, mag: 3.4, hue: 'white' }, // Adhafera
-      { lonDeg: 140.7, latDeg: 9.7, mag: 3.9, hue: 'warm' }, // Rasalas
-      { lonDeg: 161.3, latDeg: 14.3, mag: 2.56, hue: 'white' }, // Zosma
-      { lonDeg: 163.4, latDeg: 9.7, mag: 3.3, hue: 'white' }, // Chertan
-      { lonDeg: 171.6, latDeg: 12.3, mag: 2.14, hue: 'white' }, // Denebola
+      { name: 'Regulus', lonDeg: 149.8, latDeg: 0.5, mag: 1.35, hue: 'cool', labelStar: true },
+      { name: 'Eta Leo', lonDeg: 147.8, latDeg: 4.9, mag: 3.5, hue: 'cool' },
+      { name: 'Algieba', lonDeg: 149.6, latDeg: 8.8, mag: 2.0, hue: 'warm', labelStar: true },
+      { name: 'Adhafera', lonDeg: 147.6, latDeg: 11.9, mag: 3.4, hue: 'white' },
+      { name: 'Rasalas', lonDeg: 140.7, latDeg: 9.7, mag: 3.9, hue: 'warm' },
+      { name: 'Zosma', lonDeg: 161.3, latDeg: 14.3, mag: 2.56, hue: 'white' },
+      { name: 'Chertan', lonDeg: 163.4, latDeg: 9.7, mag: 3.3, hue: 'white' },
+      { name: 'Denebola', lonDeg: 171.6, latDeg: 12.3, mag: 2.14, hue: 'white', labelStar: true },
     ],
     segments: [
       [0, 1],
@@ -162,13 +178,13 @@ const ZODIAC_DEFS: ConstellationDef[] = [
     symbol: '♍',
     eclipticLonRange: '150°–180°',
     stars: [
-      { lonDeg: 203.8, latDeg: -2.1, mag: 0.98, hue: 'cool' }, // Spica
-      { lonDeg: 190.2, latDeg: 2.8, mag: 2.74, hue: 'white' }, // Porrima
-      { lonDeg: 185.0, latDeg: 1.4, mag: 3.9, hue: 'white' }, // Zaniah
-      { lonDeg: 177.2, latDeg: 0.7, mag: 3.6, hue: 'white' }, // Zavijava
-      { lonDeg: 189.9, latDeg: 16.2, mag: 2.83, hue: 'warm' }, // Vindemiatrix
-      { lonDeg: 202.2, latDeg: 8.7, mag: 3.38, hue: 'white' }, // Heze
-      { lonDeg: 214.0, latDeg: 7.3, mag: 4.1, hue: 'warm' }, // Syrma
+      { name: 'Spica', lonDeg: 203.8, latDeg: -2.1, mag: 0.98, hue: 'cool', labelStar: true },
+      { name: 'Porrima', lonDeg: 190.2, latDeg: 2.8, mag: 2.74, hue: 'white', labelStar: true },
+      { name: 'Zaniah', lonDeg: 185.0, latDeg: 1.4, mag: 3.9, hue: 'white' },
+      { name: 'Zavijava', lonDeg: 177.2, latDeg: 0.7, mag: 3.6, hue: 'white' },
+      { name: 'Vindemiatrix', lonDeg: 189.9, latDeg: 16.2, mag: 2.83, hue: 'warm', labelStar: true },
+      { name: 'Heze', lonDeg: 202.2, latDeg: 8.7, mag: 3.38, hue: 'white' },
+      { name: 'Syrma', lonDeg: 214.0, latDeg: 7.3, mag: 4.1, hue: 'warm' },
     ],
     segments: [
       [3, 2],
@@ -186,10 +202,10 @@ const ZODIAC_DEFS: ConstellationDef[] = [
     symbol: '♎',
     eclipticLonRange: '180°–210°',
     stars: [
-      { lonDeg: 225.1, latDeg: 0.3, mag: 2.75, hue: 'white' }, // Zubenelgenubi
-      { lonDeg: 229.4, latDeg: 8.5, mag: 2.61, hue: 'cool' }, // Zubeneschamali
-      { lonDeg: 235.2, latDeg: -4.4, mag: 3.9, hue: 'warm' }, // Zubenelakrab
-      { lonDeg: 231.0, latDeg: -7.6, mag: 3.29, hue: 'warm' }, // Brachium
+      { name: 'Zubenelgenubi', lonDeg: 225.1, latDeg: 0.3, mag: 2.75, hue: 'white', labelStar: true },
+      { name: 'Zubeneschamali', lonDeg: 229.4, latDeg: 8.5, mag: 2.61, hue: 'cool', labelStar: true },
+      { name: 'Zubenelakrab', lonDeg: 235.2, latDeg: -4.4, mag: 3.9, hue: 'warm' },
+      { name: 'Brachium', lonDeg: 231.0, latDeg: -7.6, mag: 3.29, hue: 'warm' },
     ],
     segments: [
       [0, 1],
@@ -205,13 +221,13 @@ const ZODIAC_DEFS: ConstellationDef[] = [
     symbol: '♏',
     eclipticLonRange: '210°–240°',
     stars: [
-      { lonDeg: 243.2, latDeg: 1.0, mag: 2.62, hue: 'cool' }, // Graffias
-      { lonDeg: 242.6, latDeg: -1.9, mag: 2.32, hue: 'cool' }, // Dschubba
-      { lonDeg: 242.9, latDeg: -5.4, mag: 2.89, hue: 'cool' }, // Pi Sco
-      { lonDeg: 249.8, latDeg: -4.6, mag: 0.96, hue: 'warm' }, // Antares
-      { lonDeg: 255.4, latDeg: -11.7, mag: 2.29, hue: 'warm' }, // Epsilon Sco
-      { lonDeg: 263.6, latDeg: -19.6, mag: 1.87, hue: 'white' }, // Sargas
-      { lonDeg: 264.6, latDeg: -13.8, mag: 1.63, hue: 'cool' }, // Shaula
+      { name: 'Graffias', lonDeg: 243.2, latDeg: 1.0, mag: 2.62, hue: 'cool' },
+      { name: 'Dschubba', lonDeg: 242.6, latDeg: -1.9, mag: 2.32, hue: 'cool' },
+      { name: 'Pi Sco', lonDeg: 242.9, latDeg: -5.4, mag: 2.89, hue: 'cool' },
+      { name: 'Antares', lonDeg: 249.8, latDeg: -4.6, mag: 0.96, hue: 'warm', labelStar: true },
+      { name: 'Larawag', lonDeg: 255.4, latDeg: -11.7, mag: 2.29, hue: 'warm' },
+      { name: 'Sargas', lonDeg: 263.6, latDeg: -19.6, mag: 1.87, hue: 'white' },
+      { name: 'Shaula', lonDeg: 264.6, latDeg: -13.8, mag: 1.63, hue: 'cool', labelStar: true },
     ],
     segments: [
       [0, 1],
@@ -228,13 +244,13 @@ const ZODIAC_DEFS: ConstellationDef[] = [
     symbol: '♐',
     eclipticLonRange: '240°–270°',
     stars: [
-      { lonDeg: 271.2, latDeg: -7.1, mag: 2.99, hue: 'warm' }, // Alnasl (spout)
-      { lonDeg: 274.6, latDeg: -6.5, mag: 2.7, hue: 'warm' }, // Kaus Media
-      { lonDeg: 275.1, latDeg: -11.0, mag: 1.85, hue: 'cool' }, // Kaus Australis
-      { lonDeg: 276.3, latDeg: -2.1, mag: 2.81, hue: 'warm' }, // Kaus Borealis (lid)
-      { lonDeg: 282.4, latDeg: -3.4, mag: 2.02, hue: 'cool' }, // Nunki
-      { lonDeg: 283.6, latDeg: -7.2, mag: 2.6, hue: 'white' }, // Ascella
-      { lonDeg: 284.8, latDeg: -5.0, mag: 3.3, hue: 'warm' }, // Tau Sgr (handle)
+      { name: 'Alnasl', lonDeg: 271.2, latDeg: -7.1, mag: 2.99, hue: 'warm' },
+      { name: 'Kaus Media', lonDeg: 274.6, latDeg: -6.5, mag: 2.7, hue: 'warm' },
+      { name: 'Kaus Australis', lonDeg: 275.1, latDeg: -11.0, mag: 1.85, hue: 'cool', labelStar: true },
+      { name: 'Kaus Borealis', lonDeg: 276.3, latDeg: -2.1, mag: 2.81, hue: 'warm' },
+      { name: 'Nunki', lonDeg: 282.4, latDeg: -3.4, mag: 2.02, hue: 'cool', labelStar: true },
+      { name: 'Ascella', lonDeg: 283.6, latDeg: -7.2, mag: 2.6, hue: 'white' },
+      { name: 'Tau Sgr', lonDeg: 284.8, latDeg: -5.0, mag: 3.3, hue: 'warm' },
     ],
     segments: [
       [0, 1],
@@ -253,12 +269,12 @@ const ZODIAC_DEFS: ConstellationDef[] = [
     symbol: '♑',
     eclipticLonRange: '270°–300°',
     stars: [
-      { lonDeg: 303.8, latDeg: 6.9, mag: 3.57, hue: 'warm' }, // Algedi
-      { lonDeg: 304.0, latDeg: 4.6, mag: 3.08, hue: 'warm' }, // Dabih
-      { lonDeg: 313.5, latDeg: -10.3, mag: 4.1, hue: 'warm' }, // Omega Cap
-      { lonDeg: 317.8, latDeg: -7.0, mag: 3.74, hue: 'warm' }, // Zeta Cap
-      { lonDeg: 321.8, latDeg: -2.5, mag: 3.68, hue: 'white' }, // Nashira
-      { lonDeg: 323.5, latDeg: -2.6, mag: 2.87, hue: 'white' }, // Deneb Algedi
+      { name: 'Algedi', lonDeg: 303.8, latDeg: 6.9, mag: 3.57, hue: 'warm' },
+      { name: 'Dabih', lonDeg: 304.0, latDeg: 4.6, mag: 3.08, hue: 'warm', labelStar: true },
+      { name: 'Omega Cap', lonDeg: 313.5, latDeg: -10.3, mag: 4.1, hue: 'warm' },
+      { name: 'Zeta Cap', lonDeg: 317.8, latDeg: -7.0, mag: 3.74, hue: 'warm' },
+      { name: 'Nashira', lonDeg: 321.8, latDeg: -2.5, mag: 3.68, hue: 'white' },
+      { name: 'Deneb Algedi', lonDeg: 323.5, latDeg: -2.6, mag: 2.87, hue: 'white', labelStar: true },
     ],
     segments: [
       [0, 1],
@@ -275,11 +291,11 @@ const ZODIAC_DEFS: ConstellationDef[] = [
     symbol: '♒',
     eclipticLonRange: '300°–330°',
     stars: [
-      { lonDeg: 323.4, latDeg: 8.6, mag: 2.91, hue: 'warm' }, // Sadalsuud
-      { lonDeg: 333.4, latDeg: 10.7, mag: 2.96, hue: 'warm' }, // Sadalmelik
-      { lonDeg: 336.7, latDeg: 8.2, mag: 3.84, hue: 'white' }, // Sadachbia
-      { lonDeg: 338.9, latDeg: -8.2, mag: 3.27, hue: 'white' }, // Skat
-      { lonDeg: 344.2, latDeg: -1.1, mag: 3.74, hue: 'warm' }, // Phi Aqr
+      { name: 'Sadalsuud', lonDeg: 323.4, latDeg: 8.6, mag: 2.91, hue: 'warm', labelStar: true },
+      { name: 'Sadalmelik', lonDeg: 333.4, latDeg: 10.7, mag: 2.96, hue: 'warm', labelStar: true },
+      { name: 'Sadachbia', lonDeg: 336.7, latDeg: 8.2, mag: 3.84, hue: 'white' },
+      { name: 'Skat', lonDeg: 338.9, latDeg: -8.2, mag: 3.27, hue: 'white' },
+      { name: 'Phi Aqr', lonDeg: 344.2, latDeg: -1.1, mag: 3.74, hue: 'warm' },
     ],
     segments: [
       [0, 1],
@@ -295,12 +311,12 @@ const ZODIAC_DEFS: ConstellationDef[] = [
     symbol: '♓',
     eclipticLonRange: '330°–360°',
     stars: [
-      { lonDeg: 350.0, latDeg: 7.4, mag: 3.7, hue: 'warm' }, // Gamma Psc (Circlet)
-      { lonDeg: 354.5, latDeg: 9.2, mag: 4.1, hue: 'white' }, // Theta Psc
-      { lonDeg: 355.0, latDeg: 5.5, mag: 4.0, hue: 'white' }, // Lambda Psc
-      { lonDeg: 16.0, latDeg: -2.8, mag: 4.1, hue: 'white' }, // Epsilon Psc
-      { lonDeg: 29.4, latDeg: -9.1, mag: 3.82, hue: 'white' }, // Alrescha
-      { lonDeg: 26.9, latDeg: 5.4, mag: 3.62, hue: 'warm' }, // Eta Psc
+      { name: 'Gamma Psc', lonDeg: 350.0, latDeg: 7.4, mag: 3.7, hue: 'warm' },
+      { name: 'Theta Psc', lonDeg: 354.5, latDeg: 9.2, mag: 4.1, hue: 'white' },
+      { name: 'Lambda Psc', lonDeg: 355.0, latDeg: 5.5, mag: 4.0, hue: 'white' },
+      { name: 'Epsilon Psc', lonDeg: 16.0, latDeg: -2.8, mag: 4.1, hue: 'white' },
+      { name: 'Alrescha', lonDeg: 29.4, latDeg: -9.1, mag: 3.82, hue: 'white', labelStar: true },
+      { name: 'Alpherg', lonDeg: 26.9, latDeg: 5.4, mag: 3.62, hue: 'warm', labelStar: true },
     ],
     segments: [
       [0, 1],
@@ -320,6 +336,21 @@ export const ZODIAC_CONSTELLATION_LABELS: ZodiacConstellationMeta[] = ZODIAC_DEF
     symbol,
     eclipticLonRange,
   })
+);
+
+export const CONSTELLATION_NAMED_STARS: ConstellationStarLabelMeta[] = ZODIAC_DEFS.flatMap(
+  (cDef) =>
+    cDef.stars
+      .map((s, idx) => ({ star: s, idx }))
+      .filter(({ star }) => Boolean(star.labelStar))
+      .map(({ star, idx }) => ({
+        id: `${cDef.id}-star-${idx}`,
+        name: star.name,
+        constellationId: cDef.id,
+        constellationName: cDef.name,
+        mag: star.mag,
+        hue: star.hue ?? 'white',
+      }))
 );
 
 export function buildZodiacConstellationsOverlay(): BuiltZodiacConstellationsOverlay {
@@ -383,6 +414,7 @@ export function buildZodiacConstellationsOverlay(): BuiltZodiacConstellationsOve
   const starColors: number[] = [];
   const starSizes: number[] = [];
   const labels: ZodiacConstellationLabelAnchor[] = [];
+  const starLabels: ConstellationStarLabelAnchor[] = [];
 
   const warmColor = new THREE.Color('#fde68a');
   const coolColor = new THREE.Color('#bae6fd');
@@ -392,7 +424,8 @@ export function buildZodiacConstellationsOverlay(): BuiltZodiacConstellationsOve
     const starVecs: THREE.Vector3[] = [];
     const centroid = new THREE.Vector3();
 
-    for (const s of cDef.stars) {
+    for (let sIdx = 0; sIdx < cDef.stars.length; sIdx++) {
+      const s = cDef.stars[sIdx];
       const dir = eclipticToDir(s.lonDeg, s.latDeg);
       starVecs.push(dir.clone().multiplyScalar(R));
       centroid.add(dir);
@@ -404,6 +437,18 @@ export function buildZodiacConstellationsOverlay(): BuiltZodiacConstellationsOve
       const brightness = THREE.MathUtils.clamp(1.25 - s.mag * 0.14, 0.55, 1.25);
       starColors.push(col.r * brightness, col.g * brightness, col.b * brightness);
       starSizes.push(THREE.MathUtils.clamp(6.8 - s.mag * 1.1, 2.4, 6.2));
+
+      if (s.labelStar) {
+        starLabels.push({
+          id: `${cDef.id}-star-${sIdx}`,
+          name: s.name,
+          constellationId: cDef.id,
+          constellationName: cDef.name,
+          mag: s.mag,
+          hue: s.hue ?? 'white',
+          dir: dir.clone().normalize(),
+        });
+      }
     }
 
     for (const [a, b] of cDef.segments) {
@@ -490,5 +535,6 @@ export function buildZodiacConstellationsOverlay(): BuiltZodiacConstellationsOve
   return {
     root,
     labels,
+    starLabels,
   };
 }
